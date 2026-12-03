@@ -3,9 +3,11 @@ import type { Layer } from 'effect';
 import { Schema } from 'effect';
 import { HttpRouter, HttpServerResponse } from 'effect/http';
 
+import type { DPoPConfig } from './dpop.ts';
 import type { ToolkitEntry } from './tool-annotations.ts';
 
 import { buildAuthPolicy } from './auth-policy.ts';
+import { resolveDPoPConfig } from './dpop.ts';
 
 /**
  * Well-known prefix defined by RFC 9728 §3.1 for OAuth 2.0 Protected Resource Metadata.
@@ -92,6 +94,16 @@ export const ProtectedResourceMetadata = Schema.Struct({
    * Optional URL pointing to human-readable documentation for the protected resource.
    */
   resource_documentation: Schema.optional(Schema.String),
+
+  /**
+   * RFC 9449 algorithms the resource accepts for DPoP proofs. Present when DPoP is enabled.
+   */
+  dpop_signing_alg_values_supported: Schema.optional(Schema.Array(Schema.String)),
+
+  /**
+   * RFC 9449 flag: whether the resource only accepts DPoP-bound access tokens.
+   */
+  dpop_bound_access_tokens_required: Schema.optional(Schema.Boolean),
 });
 
 /**
@@ -123,6 +135,12 @@ export type ProtectedResourceMetadataConfig = {
    * Base scopes required on every authenticated request, advertised in `scopes_supported`.
    */
   readonly requiredScopes?: ReadonlyArray<string> | undefined;
+
+  /**
+   * DPoP settings, advertised as `dpop_signing_alg_values_supported` and
+   * `dpop_bound_access_tokens_required`.
+   */
+  readonly dpop?: DPoPConfig | undefined;
 
   /**
    * Scopes advertised in `scopes_supported` without being required by any tool, such as
@@ -175,6 +193,16 @@ type MutableProtectedResourceMetadata = {
    * Optional resource documentation URL.
    */
   resource_documentation?: string;
+
+  /**
+   * DPoP proof algorithms, when DPoP is enabled.
+   */
+  dpop_signing_alg_values_supported?: Array<string>;
+
+  /**
+   * Whether only DPoP-bound tokens are accepted, when DPoP is enabled.
+   */
+  dpop_bound_access_tokens_required?: boolean;
 };
 
 /**
@@ -213,6 +241,12 @@ export const buildProtectedResourceMetadata = (
 
   if (config.resourceDocumentation !== undefined) {
     metadata.resource_documentation = config.resourceDocumentation;
+  }
+
+  if (config.dpop !== undefined) {
+    const dpop = resolveDPoPConfig(config.dpop);
+    metadata.dpop_signing_alg_values_supported = [...dpop.algorithms];
+    metadata.dpop_bound_access_tokens_required = dpop.required;
   }
 
   return metadata;

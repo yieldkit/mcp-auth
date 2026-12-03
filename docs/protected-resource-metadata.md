@@ -26,6 +26,8 @@ const metadataRoutes = protectedResourceMetadataRoutes({
 - `/.well-known/oauth-protected-resource` (unless `{ includeRootAlias: false }` is passed for a non-root resource when mounting multiple MCP endpoints on one router)
 - `/.well-known/oauth-protected-resource<pathname>` whenever `resource` has a non-root path (for example `/.well-known/oauth-protected-resource/mcp`)
 
+With `dpop` on the config, the document also lists `dpop_signing_alg_values_supported` and `dpop_bound_access_tokens_required` (RFC 9449 §5.1).
+
 Responses include `Access-Control-Allow-Origin: *` and `Cache-Control: public, max-age=300`.
 
 ## URI canonicalization

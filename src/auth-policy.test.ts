@@ -47,11 +47,13 @@ describe('buildAuthPolicy', () => {
       kind: 'protected',
       scopes: [],
       stepUp: undefined,
+      dpop: false,
     });
     expect(policy.tools.get('delete_all')).toEqual({
       kind: 'protected',
       scopes: ['notes:write'],
       stepUp: { acrValues: [MFA], maxAge: FIVE_MINUTES },
+      dpop: false,
     });
   });
 
@@ -68,11 +70,13 @@ describe('buildAuthPolicy', () => {
       kind: 'protected',
       scopes: ['notes:admin'],
       stepUp: { acrValues: [MFA] },
+      dpop: false,
     });
     expect(policy.tools.get('create_note')).toEqual({
       kind: 'protected',
       scopes: ['notes:admin', 'notes:write'],
       stepUp: { acrValues: [MFA] },
+      dpop: false,
     });
   });
 
@@ -192,6 +196,7 @@ describe('buildAuthPolicy', () => {
       kind: 'protected',
       scopes: [],
       stepUp: { acrValues: [MFA], maxAge: FIVE_MINUTES },
+      dpop: false,
     });
   });
 });
@@ -240,6 +245,7 @@ describe('resolveRequestRequirements', () => {
       anonymousAllowed: false,
       scopes: ['notes:read', 'notes:write'],
       stepUps: [{ acrValues: [MFA], maxAge: FIVE_MINUTES }],
+      dpop: false,
     });
   });
 

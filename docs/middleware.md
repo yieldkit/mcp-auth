@@ -22,6 +22,7 @@ It combines two pieces you can also use on their own:
 | `logger`                    | No       | Custom `McpAuthLogger` instance for auth events. See [Logging](logging.md).                                                  |
 | `resourceName`              | No       | Human-readable display name shared with `protectedResourceMetadataRoutes`.                                                   |
 | `resourceDocumentation`     | No       | Documentation URL shared with `protectedResourceMetadataRoutes`.                                                             |
+| `dpop`                      | No       | DPoP (RFC 9449) settings: accept sender-constrained tokens, or require them with `required: true`. See [DPoP](dpop.md).      |
 
 Both throw a `TypeError` at startup for an invalid `resource`, contradictory or malformed annotations, invalid scope tokens, tool names registered in more than one toolkit, and the options `toolScopes` and `scopesSupported` of earlier releases.
 
@@ -101,5 +102,5 @@ Defaults when `mcpAuthCorsMiddleware()` is called without options:
 
 - `allowedOrigins`: `['*']` (when explicit origins are given, `Vary: Origin` is appended on every response without overwriting existing `Vary` tokens)
 - `allowedMethods`: `GET, POST, DELETE, OPTIONS`
-- `allowedHeaders`: `Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Mcp-Method, Mcp-Name` (if any tool annotates parameters with `x-mcp-header`, include the corresponding `Mcp-Param-<Name>` header names alongside these defaults in `allowedHeaders`)
-- `exposedHeaders`: `WWW-Authenticate, Mcp-Session-Id`
+- `allowedHeaders`: `Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, DPoP` (if any tool annotates parameters with `x-mcp-header`, include the corresponding `Mcp-Param-<Name>` header names alongside these defaults in `allowedHeaders`)
+- `exposedHeaders`: `WWW-Authenticate, Mcp-Session-Id, DPoP-Nonce`

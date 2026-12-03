@@ -50,6 +50,13 @@ export const McpPrincipalData = Schema.Struct({
    * Full verified JWT payload claims map for downstream inspection.
    */
   claims: Schema.Record(Schema.String, Schema.Unknown),
+
+  /**
+   * RFC 7638 SHA-256 thumbprint of the key that signed the request's DPoP proof. Set by the
+   * middleware only after the proof and the token's `cnf.jkt` binding were verified; any value a
+   * token verifier puts here is discarded.
+   */
+  dpopKeyThumbprint: Schema.optional(Schema.String),
 });
 
 /**

@@ -70,6 +70,15 @@ export class StepUp extends Context.Service<StepUp, StepUpRequirement>()(
 ) {}
 
 /**
+ * Tool annotation requiring a DPoP-bound access token (RFC 9449) for the tool. Attach it with
+ * `Tool.make(...).annotate(McpAuth.DPoP, true)`. Needs `dpop` on the auth config.
+ *
+ * A call with a Bearer token receives `401 Unauthorized` with a `DPoP` challenge, so a stolen token
+ * can't call the tool without the client's private key.
+ */
+export class DPoP extends Context.Service<DPoP, true>()('@yieldkit/mcp-auth/DPoP') {}
+
+/**
  * Auth rules applied to every tool of a toolkit.
  */
 export type ToolkitRequirements = {
@@ -83,6 +92,11 @@ export type ToolkitRequirements = {
    * its own `McpAuth.StepUp`.
    */
   readonly stepUp?: StepUpRequirement | undefined;
+
+  /**
+   * Whether every tool of the toolkit needs a DPoP-bound access token, like `McpAuth.DPoP`.
+   */
+  readonly dpop?: true | undefined;
 };
 
 /**

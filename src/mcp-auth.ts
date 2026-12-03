@@ -16,7 +16,14 @@ export type {
   ToolkitEntry,
   ToolkitRequirements,
 } from './tool-annotations.ts';
-export { ProtectedToolkitTypeId, Public, Scopes, StepUp, toolkit } from './tool-annotations.ts';
+export {
+  DPoP,
+  ProtectedToolkitTypeId,
+  Public,
+  Scopes,
+  StepUp,
+  toolkit,
+} from './tool-annotations.ts';
 
 /**
  * MCP middleware that provides `McpPrincipal` to the tools of the toolkits it is attached to.

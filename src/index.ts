@@ -1,5 +1,7 @@
 export type { McpAuthCorsMiddleware, McpAuthCorsOptions } from './cors.ts';
 export { mcpAuthCorsMiddleware } from './cors.ts';
+export type { DPoPAlgorithm, DPoPConfig, DPoPNonceProvider, DPoPReplayCache } from './dpop.ts';
+export { DPOP_ALGORITHMS, makeMemoryDPoPReplayCache } from './dpop.ts';
 export type { McpAuthConfig, McpAuthMiddleware } from './http-middleware.ts';
 export { makeMcpAuthMiddleware } from './http-middleware.ts';
 export type {
@@ -55,6 +57,8 @@ export { makeJwtTokenVerifier, McpTokenVerificationError } from './token-verifie
 export type {
   BearerChallengeErrorCode,
   BearerChallengeOptions,
+  ChallengeScheme,
+  DPoPChallengeOptions,
   InsufficientScopeResponseOptions,
   InsufficientUserAuthenticationResponseOptions,
   UnauthorizedResponseOptions,

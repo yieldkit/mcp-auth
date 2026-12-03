@@ -8,6 +8,7 @@ Every auth rule lives on the tool it protects, as an Effect tool annotation. Not
 | No sign-in at all                             | `.annotate(McpAuth.Public, true)`                              | runs anonymously                                      |
 | Extra scopes                                  | `.annotate(McpAuth.Scopes, ['notes:write'])`                   | `403` with `error="insufficient_scope"`               |
 | A recent or stronger login (RFC 9470)         | `.annotate(McpAuth.StepUp, { acrValues: [...], maxAge: 300 })` | `401` with `error="insufficient_user_authentication"` |
+| A DPoP-bound token (RFC 9449)                 | `.annotate(McpAuth.DPoP, true)`, plus `dpop` on the config     | `401` with a `DPoP` challenge                         |
 | The same scopes or step-up on a whole toolkit | `McpAuth.toolkit(AdminToolkit, { scopes: [...] })`             | the same `403` or `401`                               |
 
 `requiredScopes` on the middleware config applies to every request that is not a public tool call, including resource reads and prompts.
@@ -189,7 +190,7 @@ Two things have to be true for this to work end to end:
 
 ## Rules for a whole toolkit
 
-`McpAuth.toolkit(toolkit, { scopes, stepUp })` applies rules to every tool of a toolkit, including tools added later:
+`McpAuth.toolkit(toolkit, { scopes, stepUp, dpop })` applies rules to every tool of a toolkit, including tools added later:
 
 ```ts
 toolkits: [

@@ -22,13 +22,14 @@ const DEFAULT_CORS_ALLOWED_HEADERS = [
   'Mcp-Protocol-Version',
   'Mcp-Method',
   'Mcp-Name',
+  'DPoP',
 ].join(', ');
 
 /**
  * Response headers exposed to browser MCP clients so they can read RFC 9728 challenges and session
  * identifiers.
  */
-const DEFAULT_CORS_EXPOSED_HEADERS = 'WWW-Authenticate, Mcp-Session-Id';
+const DEFAULT_CORS_EXPOSED_HEADERS = 'WWW-Authenticate, Mcp-Session-Id, DPoP-Nonce';
 
 /**
  * Effect 4 `HttpRouter.Middleware` type returned by `mcpAuthCorsMiddleware`.
@@ -62,8 +63,8 @@ export type McpAuthCorsOptions = {
   readonly allowedHeaders?: string | undefined;
 
   /**
-   * Optional custom `Access-Control-Expose-Headers` value. Defaults to exposing `WWW-Authenticate`
-   * and `Mcp-Session-Id`.
+   * Optional custom `Access-Control-Expose-Headers` value. Defaults to exposing `WWW-Authenticate`,
+   * `Mcp-Session-Id`, and `DPoP-Nonce`.
    */
   readonly exposedHeaders?: string | undefined;
 };

@@ -149,15 +149,16 @@ const auth = makeMcpAuthMiddleware({
 
 ## Documentation
 
-| Page                                                               | Covers                                                                            |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| [Authorizing tools](docs/authorization.md)                         | `McpAuth.Public`, `McpAuth.Scopes`, `McpAuth.StepUp`, `McpAuth.toolkit`           |
-| [Middleware and CORS](docs/middleware.md)                          | `makeMcpAuthMiddleware` options, `McpAuth.authenticated`, `mcpAuthCorsMiddleware` |
-| [Token verification](docs/token-verification.md)                   | `makeJwtTokenVerifier`, `makeOktaTokenVerifier`, RFC 9068 checks, `introspect`    |
-| [Protected Resource Metadata](docs/protected-resource-metadata.md) | `protectedResourceMetadataRoutes`, `canonicalizeResourceUri`, `WWW-Authenticate`  |
-| [Logging](docs/logging.md)                                         | `McpAuthLogger`, `fromEffectLogger`, `makeMcpAuthLoggerLayer`, event catalog      |
-| [Securing with Auth0](docs/auth0.md)                               | Auth for MCP tenant and API setup, CIMD/DCR, RBAC, On-Behalf-Of, Auth0 pitfalls   |
-| [Securing with Okta](docs/okta.md)                                 | Okta Custom Authorization Server setup and built-in `makeOktaTokenVerifier`       |
+| Page                                                               | Covers                                                                           |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| [Authorizing tools](docs/authorization.md)                         | `McpAuth.Public`, `McpAuth.Scopes`, `McpAuth.StepUp`, `McpAuth.toolkit`          |
+| [DPoP](docs/dpop.md)                                               | Sender-constrained tokens (RFC 9449), `McpAuth.DPoP`, replay cache, nonces       |
+| [Middleware and CORS](docs/middleware.md)                          | `McpAuth.layerHttp` options, `McpAuth.authenticated`, `mcpAuthCorsMiddleware`    |
+| [Token verification](docs/token-verification.md)                   | `makeJwtTokenVerifier`, `makeOktaTokenVerifier`, RFC 9068 checks, `introspect`   |
+| [Protected Resource Metadata](docs/protected-resource-metadata.md) | `protectedResourceMetadataRoutes`, `canonicalizeResourceUri`, `WWW-Authenticate` |
+| [Logging](docs/logging.md)                                         | `McpAuthLogger`, `fromEffectLogger`, `makeMcpAuthLoggerLayer`, event catalog     |
+| [Securing with Auth0](docs/auth0.md)                               | Auth for MCP tenant and API setup, CIMD/DCR, RBAC, On-Behalf-Of, Auth0 pitfalls  |
+| [Securing with Okta](docs/okta.md)                                 | Okta Custom Authorization Server setup and built-in `makeOktaTokenVerifier`      |
 
 ## Development
 

@@ -3,9 +3,10 @@ import type { Toolkit } from 'effect/ai';
 import { Context, Option, Schema } from 'effect';
 import { McpServer } from 'effect/ai';
 
+import type { DPoPConfig } from './dpop.ts';
 import type { StepUpRequirement, ToolkitEntry, ToolkitRequirements } from './tool-annotations.ts';
 
-import { ProtectedToolkitTypeId, Public, Scopes, StepUp } from './tool-annotations.ts';
+import { DPoP, ProtectedToolkitTypeId, Public, Scopes, StepUp } from './tool-annotations.ts';
 
 /**
  * JSON-RPC method that invokes a tool, whose target is carried in `params.name`.
@@ -86,6 +87,7 @@ export type ToolPolicy =
       readonly kind: 'protected';
       readonly scopes: ReadonlyArray<string>;
       readonly stepUp: StepUpRequirement | undefined;
+      readonly dpop: boolean;
     };
 
 /**
@@ -141,6 +143,11 @@ export type AuthPolicyConfig = {
    * `offline_access`. Never enforced.
    */
   readonly additionalScopesSupported?: ReadonlyArray<string> | undefined;
+
+  /**
+   * DPoP settings. Without them, a tool or toolkit that requires DPoP throws at startup.
+   */
+  readonly dpop?: DPoPConfig | undefined;
 };
 
 /**
@@ -206,6 +213,11 @@ export type RequestRequirements =
        * Step-up requirements of every protected tool the request calls.
        */
       readonly stepUps: ReadonlyArray<StepUpRequirement>;
+
+      /**
+       * Whether a tool the request calls requires a DPoP-bound access token.
+       */
+      readonly dpop: boolean;
     };
 
 /**
@@ -233,6 +245,12 @@ export const buildAuthPolicy = (config: AuthPolicyConfig): AuthPolicy => {
         readToolPolicy(name, tool.annotations),
         requirements,
       );
+      if (policy.kind === 'protected' && policy.dpop && config.dpop === undefined) {
+        throw new TypeError(
+          `Tool "${name}" requires DPoP, but the auth config has no dpop settings.`,
+        );
+      }
+
       tools.set(name, policy);
       toolAnnotations.set(name, tool.annotations);
       if (policy.kind === 'public') {
@@ -302,6 +320,7 @@ export const resolveRequestRequirements = (
 ): RequestRequirements => {
   const scopes: Array<string> = [...policy.baseScopes];
   const stepUps: Array<StepUpRequirement> = [];
+  let dpop = false;
   let anonymousAllowed = policy.allowsAnonymous && operations.length > 0;
   for (const operation of operations) {
     if (operation.method === TOOLS_CALL_METHOD) {
@@ -317,6 +336,8 @@ export const resolveRequestRequirements = (
         if (toolPolicy.stepUp !== undefined) {
           stepUps.push(toolPolicy.stepUp);
         }
+
+        dpop ||= toolPolicy.dpop;
       }
 
       continue;
@@ -332,6 +353,7 @@ export const resolveRequestRequirements = (
     anonymousAllowed,
     scopes: deduplicateStrings(scopes),
     stepUps,
+    dpop,
   };
 };
 
@@ -344,12 +366,13 @@ const unwrapToolkitEntry = (entry: ToolkitEntry): UnwrappedToolkitEntry => {
     return { toolkit: entry, requirements: undefined };
   }
 
-  const { scopes, stepUp } = entry.requirements;
+  const { scopes, stepUp, dpop } = entry.requirements;
   return {
     toolkit: entry.toolkit,
     requirements: {
       scopes: validateScopes(scopes ?? [], 'McpAuth.toolkit scopes'),
       stepUp: stepUp === undefined ? undefined : validateStepUp('McpAuth.toolkit stepUp', stepUp),
+      dpop: readTrueFlag(dpop, 'McpAuth.toolkit dpop') ? true : undefined,
     },
   };
 };
@@ -400,6 +423,7 @@ const applyToolkitRequirements = (
     kind: 'protected',
     scopes: deduplicateStrings([...(requirements.scopes ?? []), ...policy.scopes]),
     stepUp: requirements.stepUp ?? policy.stepUp,
+    dpop: requirements.dpop === true || policy.dpop,
   };
 };
 
@@ -407,20 +431,28 @@ const applyToolkitRequirements = (
  * Reads and validates the `McpAuth` annotations of one tool.
  */
 const readToolPolicy = (name: string, annotations: Context.Context<never>): ToolPolicy => {
-  // Read as `unknown`: JavaScript callers can annotate `false`, which must not make a tool public.
-  const isPublic: unknown = Context.getOrUndefined(annotations, Public);
-  const scopes = Context.getOrUndefined(annotations, Scopes);
-  const stepUp = Context.getOrUndefined(annotations, StepUp);
-  if (isPublic !== undefined && isPublic !== true) {
-    throw new TypeError(
-      `Tool "${name}" must annotate McpAuth.Public with true. Remove the annotation to protect the tool.`,
-    );
-  }
-
-  if (isPublic === true) {
-    if (scopes !== undefined || stepUp !== undefined) {
+  // Options tell an annotation set to `undefined` apart from a missing one. A present annotation
+  // must hold a valid value: `.annotate(McpAuth.DPoP, flag)` with an unset flag must not silently
+  // drop the rule.
+  const isPublic = Context.getOption(annotations, Public);
+  const scopes = Context.getOption(annotations, Scopes);
+  const stepUp = Context.getOption(annotations, StepUp);
+  const dpopAnnotation = Context.getOption(annotations, DPoP);
+  const dpop =
+    Option.isSome(dpopAnnotation) &&
+    readTrueFlag(dpopAnnotation.value, `McpAuth.DPoP of tool "${name}"`, true);
+  if (Option.isSome(isPublic)) {
+    // Read as `unknown`: `false` compiles, and must not make a tool public.
+    const value: unknown = isPublic.value;
+    if (value !== true) {
       throw new TypeError(
-        `Tool "${name}" is annotated McpAuth.Public and cannot also require McpAuth.Scopes or McpAuth.StepUp.`,
+        `Tool "${name}" must annotate McpAuth.Public with true. Remove the annotation to protect the tool.`,
+      );
+    }
+
+    if (Option.isSome(scopes) || Option.isSome(stepUp) || dpop) {
+      throw new TypeError(
+        `Tool "${name}" is annotated McpAuth.Public and cannot also require McpAuth.Scopes, McpAuth.StepUp, or McpAuth.DPoP.`,
       );
     }
 
@@ -429,10 +461,27 @@ const readToolPolicy = (name: string, annotations: Context.Context<never>): Tool
 
   return {
     kind: 'protected',
-    scopes: validateScopes(scopes ?? [], `McpAuth.Scopes of tool "${name}"`),
-    stepUp:
-      stepUp === undefined ? undefined : validateStepUp(`McpAuth.StepUp of tool "${name}"`, stepUp),
+    scopes: Option.isSome(scopes)
+      ? validateScopes(scopes.value, `McpAuth.Scopes of tool "${name}"`)
+      : [],
+    stepUp: Option.isSome(stepUp)
+      ? validateStepUp(`McpAuth.StepUp of tool "${name}"`, stepUp.value)
+      : undefined,
+    dpop,
   };
+};
+
+/**
+ * Reads an annotation or option that only accepts `true`. Takes `unknown` because `Tool.annotate`
+ * doesn't narrow the value, so `false` compiles. Anything but `true` throws, and so does
+ * `undefined` when `present` says the annotation was attached.
+ */
+const readTrueFlag = (value: unknown, label: string, present = false): boolean => {
+  if ((present || value !== undefined) && value !== true) {
+    throw new TypeError(`${label} must be true. Remove it to turn the requirement off.`);
+  }
+
+  return value === true;
 };
 
 /**
@@ -460,7 +509,14 @@ const validateScopes = (value: unknown, label: string): ReadonlyArray<string> =>
  * that can be serialized in a challenge, and a non-negative integer `maxAge`. Returns a copy, so
  * later changes to the caller's object can't change the rule.
  */
-const validateStepUp = (label: string, stepUp: StepUpRequirement): StepUpRequirement => {
+const validateStepUp = (
+  label: string,
+  stepUp: StepUpRequirement | undefined,
+): StepUpRequirement => {
+  if (stepUp === undefined) {
+    throw new TypeError(`${label} must set acrValues, maxAge, or both.`);
+  }
+
   const { acrValues, maxAge } = stepUp;
   if (maxAge !== undefined && (!Number.isSafeInteger(maxAge) || maxAge < 0)) {
     throw new TypeError(`${label} must set maxAge to a non-negative integer number of seconds.`);

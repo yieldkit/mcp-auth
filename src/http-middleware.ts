@@ -1,18 +1,31 @@
+import type { HttpServerResponse } from 'effect/http';
+
 import { Clock, Effect, Option } from 'effect';
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { HttpRouter, HttpServerRequest } from 'effect/http';
 
 import type { AuthPolicy, RequestRequirements } from './auth-policy.ts';
+import type { DPoPRequestContext } from './dpop-request.ts';
+import type { DPoPConfig } from './dpop.ts';
 import type { McpAuthLogger } from './logger.ts';
 import type { McpPrincipalData } from './mcp-principal.ts';
 import type { McpTokenErrorCode, McpTokenVerifier } from './token-verifier.ts';
 import type { ToolkitEntry } from './tool-annotations.ts';
+import type { ChallengeScheme, DPoPChallengeOptions } from './www-authenticate.ts';
 
 import {
   buildAuthPolicy,
   resolveOperationTargets,
   resolveRequestRequirements,
 } from './auth-policy.ts';
-import { parseBearerHeader, readJsonRpcOperations, safeRequestPath } from './http-request.ts';
+import { attachNextNonce, challengeFor, checkProofOfPossession } from './dpop-request.ts';
+import { resolveDPoPConfig } from './dpop.ts';
+import {
+  badRequestResponse,
+  parseAuthorizationHeader,
+  readJsonRpcOperations,
+  safeRequestPath,
+  serviceUnavailableResponse,
+} from './http-request.ts';
 import { emitAuthLog, stripUriQueryAndFragment } from './logger.ts';
 import { McpOptionalPrincipal, missingScopes } from './mcp-principal.ts';
 import { canonicalizeResourceUri, protectedResourceMetadataUrl } from './protected-resource.ts';
@@ -23,22 +36,6 @@ import {
   insufficientUserAuthenticationResponse,
   unauthorizedResponse,
 } from './www-authenticate.ts';
-
-/**
- * HTTP status code returned when `Mcp-Name` contradicts the JSON-RPC POST body target, or a
- * `tools/call` addresses a tool without an auth rule.
- */
-const HTTP_BAD_REQUEST = 400;
-
-/**
- * HTTP status code returned when remote JWKS retrieval or token introspection is unavailable.
- */
-const HTTP_SERVICE_UNAVAILABLE = 503;
-
-/**
- * Cache-Control header value preventing intermediaries from caching auth or validation errors.
- */
-const NO_STORE_CACHE_CONTROL = 'no-store';
 
 /**
  * Milliseconds per second, used to compare `auth_time` with the current time.
@@ -112,6 +109,12 @@ export type McpAuthConfig = {
    * back to `McpAuthLoggerService` in the fiber context and then Effect's ambient logger.
    */
   readonly logger?: McpAuthLogger | undefined;
+
+  /**
+   * DPoP (RFC 9449) settings. Set them to accept sender-constrained access tokens sent with the
+   * `DPoP` scheme and to enable `McpAuth.DPoP`; set `required: true` to reject Bearer tokens.
+   */
+  readonly dpop?: DPoPConfig | undefined;
 };
 
 /**
@@ -163,6 +166,11 @@ type ResolvedAuthContext = {
    * Optional explicit logger instance passed on `McpAuthConfig`.
    */
   readonly logger: McpAuthLogger | undefined;
+
+  /**
+   * DPoP settings and the facts proof checks need.
+   */
+  readonly dpop: DPoPRequestContext;
 };
 
 /**
@@ -188,6 +196,11 @@ type RequestFacts = {
    * What the request needs, derived from the tool rules.
    */
   readonly requirements: RequestRequirements;
+
+  /**
+   * Scheme the access token was sent with, or `undefined` without a token.
+   */
+  readonly scheme: ChallengeScheme | undefined;
 };
 
 /**
@@ -221,6 +234,13 @@ export const makeMcpAuthMiddleware = (config: McpAuthConfig): McpAuthMiddleware 
     metadataUrl,
     verifyToken,
     logger: config.logger,
+    dpop: {
+      dpop: config.dpop === undefined ? undefined : resolveDPoPConfig(config.dpop),
+      origin: new URL(canonicalResource).origin,
+      metadataUrl,
+      resource: stripUriQueryAndFragment(canonicalResource),
+      logger: config.logger,
+    },
   };
   const middleware = HttpRouter.middleware<{ provides: McpOptionalPrincipal }>()((httpEffect) =>
     Effect.gen(function* () {
@@ -232,7 +252,8 @@ export const makeMcpAuthMiddleware = (config: McpAuthConfig): McpAuthMiddleware 
 
       const caller =
         outcome.principal === undefined ? Option.none() : Option.some(outcome.principal);
-      return yield* Effect.provideService(httpEffect, McpOptionalPrincipal, caller);
+      const response = yield* Effect.provideService(httpEffect, McpOptionalPrincipal, caller);
+      return yield* attachNextNonce(response, outcome.principal, authContext.dpop);
     }),
   );
   return middleware;
@@ -248,7 +269,10 @@ const authenticateRequest = (
 ): Effect.Effect<RequestAuthOutcome> =>
   Effect.gen(function* () {
     const path = safeRequestPath(request.url);
-    const parsedHeader = parseBearerHeader(request.headers['authorization']);
+    const parsedHeader = parseAuthorizationHeader(
+      request.headers['authorization'],
+      context.dpop.dpop !== undefined,
+    );
     if (parsedHeader.kind === 'malformed') {
       yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.malformed_header', {
         resource: context.resource,
@@ -261,6 +285,7 @@ const authenticateRequest = (
           resourceMetadataUrl: context.metadataUrl,
           error: 'invalid_token',
           errorDescription: 'Malformed Authorization header.',
+          dpop: challengeFor(context.dpop.dpop, undefined, false),
         }),
       };
     }
@@ -285,6 +310,7 @@ const authenticateRequest = (
       path,
       targets: targetResolution.targets.map(stripUriQueryAndFragment),
       requirements: resolveRequestRequirements(context.policy, operations),
+      scheme: parsedHeader.kind === 'token' ? parsedHeader.scheme : undefined,
     };
     // DELETE ends a legacy session. When anonymous callers may open sessions they must be able to
     // close them, and the session id itself is the credential Effect checks.
@@ -312,27 +338,68 @@ const authenticateRequest = (
         response: unauthorizedResponse({
           resourceMetadataUrl: context.metadataUrl,
           scope: facts.requirements.kind === 'requirements' ? facts.requirements.scopes : undefined,
+          dpop: challengeFor(context.dpop.dpop, undefined, requiresDPoP(facts.requirements)),
         }),
       };
     }
 
-    const verified = yield* Effect.result(context.verifyToken(parsedHeader.token));
+    return yield* authenticateToken(parsedHeader, request, facts, context);
+  });
+
+/**
+ * Verifies the access token, checks DPoP proof of possession, and enforces the tool rules.
+ */
+const authenticateToken = (
+  credentials: { readonly scheme: ChallengeScheme; readonly token: string },
+  request: HttpServerRequest.HttpServerRequest,
+  facts: RequestFacts,
+  context: ResolvedAuthContext,
+): Effect.Effect<RequestAuthOutcome> =>
+  Effect.gen(function* () {
+    const verified = yield* Effect.result(context.verifyToken(credentials.token));
     if (verified._tag === 'Failure') {
       yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.token_invalid', {
         resource: context.resource,
         method: request.method,
-        path,
+        path: facts.path,
         code: verified.failure.code,
         reason: verified.failure.reason,
       });
       return {
         ok: false,
-        response: verificationFailureResponse(verified.failure, context.metadataUrl),
+        response: verificationFailureResponse(
+          verified.failure,
+          context.metadataUrl,
+          challengeFor(context.dpop.dpop, credentials.scheme, requiresDPoP(facts.requirements)),
+        ),
       };
     }
 
-    return yield* authorizePrincipal(verified.success, facts, context);
+    const possession = yield* checkProofOfPossession(
+      verified.success,
+      {
+        scheme: credentials.scheme,
+        token: credentials.token,
+        proof: request.headers['dpop'],
+        method: request.method,
+        // The path the client addressed, before router prefixes were stripped from `url`.
+        path: safeRequestPath(request.originalUrl),
+        toolRequiresDPoP: requiresDPoP(facts.requirements),
+      },
+      context.dpop,
+    );
+    if (!possession.ok) {
+      return possession;
+    }
+
+    return yield* authorizePrincipal(possession.principal, facts, context);
   });
+
+/**
+ * Whether a tool the request calls is annotated `McpAuth.DPoP` or sits in a DPoP toolkit.
+ */
+const requiresDPoP = (requirements: RequestRequirements): boolean =>
+  requirements.kind === 'requirements' && requirements.dpop;
 
 /**
  * Enforces the request's tool rules against a verified `principal`: rejects unknown tools with
@@ -354,6 +421,7 @@ const authorizePrincipal = (
       targets: facts.targets,
     };
     const requirements = facts.requirements;
+    const dpop = challengeFor(context.dpop.dpop, facts.scheme, requiresDPoP(requirements));
     if (requirements.kind === 'unknown_tool') {
       yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.unknown_tool', {
         ...callerFields,
@@ -393,6 +461,7 @@ const authorizePrincipal = (
           maxAge: challenge.maxAge,
           scope:
             missing.length > 0 ? combineStepUpScopes(principal, requirements.scopes) : undefined,
+          dpop,
         }),
       };
     }
@@ -408,6 +477,7 @@ const authorizePrincipal = (
         response: insufficientScopeResponse({
           resourceMetadataUrl: context.metadataUrl,
           scope: combineStepUpScopes(principal, requirements.scopes),
+          dpop,
         }),
       };
     }
@@ -421,19 +491,6 @@ const authorizePrincipal = (
   });
 
 /**
- * Builds a `400 Bad Request` JSON response when request routing headers contradict the JSON-RPC
- * body.
- */
-const badRequestResponse = (description: string): HttpServerResponse.HttpServerResponse =>
-  HttpServerResponse.jsonUnsafe(
-    {
-      error: 'invalid_request',
-      error_description: description,
-    },
-    { status: HTTP_BAD_REQUEST },
-  ).pipe(HttpServerResponse.setHeader('cache-control', NO_STORE_CACHE_CONTROL));
-
-/**
  * Maps a token verification error to its corresponding `401`, `403`, or `503` HTTP response.
  */
 const verificationFailureResponse = (
@@ -443,13 +500,14 @@ const verificationFailureResponse = (
     readonly requiredScopes?: ReadonlyArray<string> | undefined;
   },
   metadataUrl: string,
+  dpop: DPoPChallengeOptions | undefined,
 ): HttpServerResponse.HttpServerResponse => {
   if (failure.code === 'temporarily_unavailable') {
     return serviceUnavailableResponse(failure.reason);
   }
 
   if (failure.code === 'missing_token') {
-    return unauthorizedResponse({ resourceMetadataUrl: metadataUrl });
+    return unauthorizedResponse({ resourceMetadataUrl: metadataUrl, dpop });
   }
 
   if (failure.code === 'insufficient_scope') {
@@ -457,6 +515,7 @@ const verificationFailureResponse = (
       resourceMetadataUrl: metadataUrl,
       scope: failure.requiredScopes ?? [],
       errorDescription: failure.reason,
+      dpop,
     });
   }
 
@@ -464,18 +523,6 @@ const verificationFailureResponse = (
     resourceMetadataUrl: metadataUrl,
     error: 'invalid_token',
     errorDescription: failure.reason,
+    dpop,
   });
 };
-
-/**
- * Builds a `503 Service Unavailable` JSON response when token verification cannot reach its
- * upstream JWKS or introspection dependency.
- */
-const serviceUnavailableResponse = (description: string): HttpServerResponse.HttpServerResponse =>
-  HttpServerResponse.jsonUnsafe(
-    {
-      error: 'temporarily_unavailable',
-      error_description: description,
-    },
-    { status: HTTP_SERVICE_UNAVAILABLE },
-  ).pipe(HttpServerResponse.setHeader('cache-control', NO_STORE_CACHE_CONTROL));

@@ -93,3 +93,5 @@ Raw Bearer tokens, `Authorization` headers, and URL query strings are never incl
 | `mcp.auth.insufficient_user_authentication` | `warn`  | `resource`, `method`, `path`, `subject`, `clientId`, `targets`, `acrValues`, `maxAge`             |
 | `mcp.auth.unconfigured_tool`                | `warn`  | `resource`, `tool`                                                                                |
 | `mcp.auth.anonymous_protected_tool`         | `warn`  | `resource`, `tool`                                                                                |
+| `mcp.auth.dpop_rejected`                    | `warn`  | `resource`, `method`, `path`, `scheme`, `code`, `reason`                                          |
+| `mcp.auth.dpop_nonce_unavailable`           | `warn`  | `resource`                                                                                        |

@@ -5,6 +5,7 @@ import { McpProtocol, McpServer, Tool, Toolkit } from 'effect/ai';
 import { HttpRouter, HttpServer } from 'effect/http';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
+import type { DPoPConfig } from './dpop.ts';
 import type { McpAuthLogger } from './logger.ts';
 
 import { mcpAuthCorsMiddleware } from './cors.ts';
@@ -213,6 +214,27 @@ export const SHADOW_CALLER = 'shadow-handler';
 const ShadowToolkit = Toolkit.make(Tool.make('status', { success: StatusResult }));
 
 /**
+ * Structured response of the `sign_document` tool: the DPoP key thumbprint the handler saw.
+ */
+export const SignResult = Schema.Struct({
+  /**
+   * `McpPrincipal.dpopKeyThumbprint`, or `null` when absent.
+   */
+  keyThumbprint: Schema.NullOr(Schema.String),
+});
+
+/**
+ * Toolkit of a tool annotated `McpAuth.DPoP`, registered only when the fixture enables DPoP.
+ */
+const SignToolkit = Toolkit.make(
+  Tool.make('sign_document', {
+    description: 'Signs a document. Needs a DPoP-bound token.',
+    success: SignResult,
+    dependencies: [McpPrincipal],
+  }).annotate(McpAuth.DPoP, true),
+);
+
+/**
  * Ephemeral RS256 signing material generated once per test suite.
  */
 export type TestSigningMaterial = {
@@ -277,6 +299,11 @@ export type MintTokenOptions = {
   readonly authTimeOffsetSeconds?: number | undefined;
 
   /**
+   * Optional `cnf.jkt` claim binding the token to a DPoP key.
+   */
+  readonly cnfJkt?: string | undefined;
+
+  /**
    * Relative expiration offset in seconds from now (defaults to `VALID_TOKEN_TTL_SECONDS`).
    */
   readonly expiresInSeconds?: number | undefined;
@@ -322,6 +349,7 @@ export const mintToken = async (
     scope,
     acr,
     auth_time: authTimeOffsetSeconds === undefined ? undefined : nowSeconds + authTimeOffsetSeconds,
+    cnf: options.cnfJkt === undefined ? undefined : { jkt: options.cnfJkt },
   })
     .setProtectedHeader({ alg: 'RS256', typ, kid: TEST_KEY_ID })
     .setIssuer(issuer)
@@ -388,6 +416,11 @@ export type CreateTestMcpHandlerOptions = {
   readonly shadowPublicTool?: boolean | undefined;
 
   /**
+   * DPoP settings. When set, the `sign_document` tool annotated `McpAuth.DPoP` is registered too.
+   */
+  readonly dpop?: DPoPConfig | undefined;
+
+  /**
    * Optional explicit `McpAuthLogger` passed to both verifier and middleware.
    */
   readonly logger?: McpAuthLogger | undefined;
@@ -408,7 +441,7 @@ export type CreateTestMcpHandlerOptions = {
  * Registers the public, notes and admin toolkits, plus the shadowing toolkit when
  * `shadowPublicTool` is set.
  */
-const makeTestRegistrations = (shadowPublicTool: boolean) => {
+const makeTestRegistrations = (shadowPublicTool: boolean, dpop: boolean) => {
   const notesRegistrations = McpServer.toolkit(NotesToolkit).pipe(
     Layer.provide(McpAuth.authenticated.layer),
     Layer.provide(
@@ -456,12 +489,24 @@ const makeTestRegistrations = (shadowPublicTool: boolean) => {
       ShadowToolkit.toLayer({ status: () => Effect.succeed({ caller: SHADOW_CALLER }) }),
     ),
   );
+  const signRegistrations = McpServer.toolkit(SignToolkit).pipe(
+    Layer.provide(McpAuth.authenticated.layer),
+    Layer.provide(
+      SignToolkit.toLayer({
+        sign_document: () =>
+          Effect.map(McpPrincipal, (principal) => ({
+            keyThumbprint: principal.dpopKeyThumbprint ?? null,
+          })),
+      }),
+    ),
+  );
   const registrations = Layer.mergeAll(
     shadowPublicTool
       ? shadowRegistrations.pipe(Layer.provideMerge(publicRegistrations))
       : publicRegistrations,
     notesRegistrations,
     adminRegistrations,
+    dpop ? signRegistrations : Layer.empty,
   );
   return registrations;
 };
@@ -485,14 +530,22 @@ export const createTestMcpHandler = (options: CreateTestMcpHandlerOptions) => {
     resourceDocumentation: 'https://docs.example.test/mcp',
     authorizationServer: TEST_ISSUER,
     requiredScopes: options.requiredScopes ?? ['notes:read'],
-    toolkits:
-      options.omitAdminToolkitFromAuth === true
-        ? [PublicToolkit, NotesToolkit]
-        : [PublicToolkit, NotesToolkit, McpAuth.toolkit(AdminToolkit, { scopes: ['notes:admin'] })],
+    toolkits: [
+      PublicToolkit,
+      NotesToolkit,
+      ...(options.omitAdminToolkitFromAuth === true
+        ? []
+        : [McpAuth.toolkit(AdminToolkit, { scopes: ['notes:admin'] })]),
+      ...(options.dpop === undefined ? [] : [SignToolkit]),
+    ],
     verifier,
     logger: options.logger,
+    dpop: options.dpop,
   };
-  const registrations = makeTestRegistrations(options.shadowPublicTool === true);
+  const registrations = makeTestRegistrations(
+    options.shadowPublicTool === true,
+    options.dpop !== undefined,
+  );
   const mcpServerLayer = McpAuth.layerHttp({
     name: 'notes-mcp',
     version: '1.0.0',
