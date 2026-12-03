@@ -1,3 +1,5 @@
+import type { Option } from 'effect';
+
 import { Context, Schema } from 'effect';
 
 /**
@@ -57,12 +59,23 @@ export type McpPrincipalData = typeof McpPrincipalData.Type;
 
 /**
  * Request-scoped Effect service holding the authenticated OAuth 2.1 principal for the current MCP
- * request. Declare `McpPrincipal` in tool dependencies or yield it inside handlers wrapped by
- * `makeMcpAuthMiddleware`.
+ * request. Declare it in the dependencies of protected tools, and attach `McpAuth.authenticated` to
+ * their toolkit, which provides it. Public tools read `McpOptionalPrincipal` instead.
  */
 export class McpPrincipal extends Context.Service<McpPrincipal, McpPrincipalData>()(
   '@yieldkit/mcp-auth/McpPrincipal',
 ) {}
+
+/**
+ * Request-scoped Effect service holding the caller's principal when the request carried a valid
+ * access token, or `Option.none()` for an anonymous call. Declare it in the `dependencies` of tools
+ * annotated `McpAuth.Public`, which run without a token and therefore must not depend on
+ * `McpPrincipal`.
+ */
+export class McpOptionalPrincipal extends Context.Service<
+  McpOptionalPrincipal,
+  Option.Option<McpPrincipalData>
+>()('@yieldkit/mcp-auth/McpOptionalPrincipal') {}
 
 /**
  * Returns `true` when `principal` holds the exact requested OAuth 2.1 `scope`.

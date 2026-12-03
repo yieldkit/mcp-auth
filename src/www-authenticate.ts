@@ -41,9 +41,18 @@ const DEFAULT_UNAUTHORIZED_DESCRIPTION = 'Authentication required.';
 const DEFAULT_INSUFFICIENT_SCOPE_DESCRIPTION = 'Insufficient scope for this operation.';
 
 /**
- * OAuth 2.1 / RFC 6750 error codes emitted in Bearer `WWW-Authenticate` challenges.
+ * Default JSON `error_description` included in RFC 9470 step-up `401 Unauthorized` responses.
  */
-export type BearerChallengeErrorCode = 'invalid_token' | 'insufficient_scope';
+const DEFAULT_INSUFFICIENT_USER_AUTHENTICATION_DESCRIPTION =
+  'A stronger or more recent authentication is required for this operation.';
+
+/**
+ * OAuth 2.1 / RFC 6750 / RFC 9470 error codes emitted in Bearer `WWW-Authenticate` challenges.
+ */
+export type BearerChallengeErrorCode =
+  | 'invalid_token'
+  | 'insufficient_scope'
+  | 'insufficient_user_authentication';
 
 /**
  * Parameters used to format an RFC 9728 §5.1 / RFC 6750 / MCP `WWW-Authenticate` header.
@@ -55,9 +64,9 @@ export type BearerChallengeOptions = {
   readonly resourceMetadataUrl: string;
 
   /**
-   * Optional RFC 6750 error code (`invalid_token` or `insufficient_scope`). Omit for missing
-   * credentials so clients discover the authorization server without treating the absence as a
-   * malformed token.
+   * Optional error code (`invalid_token`, `insufficient_scope`, or RFC 9470
+   * `insufficient_user_authentication`). Omit for missing credentials so clients discover the
+   * authorization server without treating the absence as a malformed token.
    */
   readonly error?: BearerChallengeErrorCode | undefined;
 
@@ -70,6 +79,17 @@ export type BearerChallengeOptions = {
    * Optional list of required OAuth 2.1 scopes serialized as a space-delimited `scope` parameter.
    */
   readonly scope?: ReadonlyArray<string> | undefined;
+
+  /**
+   * Optional RFC 9470 Authentication Context Class References serialized as a space-delimited
+   * `acr_values` parameter.
+   */
+  readonly acrValues?: ReadonlyArray<string> | undefined;
+
+  /**
+   * Optional RFC 9470 maximum authentication age in seconds serialized as `max_age`.
+   */
+  readonly maxAge?: number | undefined;
 };
 
 /**
@@ -118,9 +138,39 @@ export type InsufficientScopeResponseOptions = {
 };
 
 /**
+ * Options for building an RFC 9470 step-up `401 Unauthorized` response.
+ */
+export type InsufficientUserAuthenticationResponseOptions = {
+  /**
+   * Canonical RFC 9728 Protected Resource Metadata URL advertised in `WWW-Authenticate`.
+   */
+  readonly resourceMetadataUrl: string;
+
+  /**
+   * Acceptable Authentication Context Class References the client should request.
+   */
+  readonly acrValues?: ReadonlyArray<string> | undefined;
+
+  /**
+   * Maximum authentication age in seconds the client should request.
+   */
+  readonly maxAge?: number | undefined;
+
+  /**
+   * Optional scopes the client should request in the same authorization request.
+   */
+  readonly scope?: ReadonlyArray<string> | undefined;
+
+  /**
+   * Optional human-readable reason echoed in the JSON error body and `WWW-Authenticate` header.
+   */
+  readonly errorDescription?: string | undefined;
+};
+
+/**
  * Formats an RFC 9728 §5.1 / RFC 6750 / MCP `WWW-Authenticate` Bearer challenge header value,
  * sanitizing every quoted parameter to printable US-ASCII (`%x20-7E`) and escaping backslashes and
- * double quotes.
+ * double quotes. Throws a `RangeError` when `maxAge` is not a non-negative integer.
  */
 export const formatBearerChallenge = (options: BearerChallengeOptions): string => {
   const params: Array<string> = [];
@@ -135,6 +185,15 @@ export const formatBearerChallenge = (options: BearerChallengeOptions): string =
   const normalizedScopes = options.scope?.filter((scope) => scope.length > 0) ?? [];
   if (normalizedScopes.length > 0) {
     params.push(`scope="${escapeQuotedString(normalizedScopes.join(' '))}"`);
+  }
+
+  const normalizedAcrValues = options.acrValues?.filter((acr) => acr.length > 0) ?? [];
+  if (normalizedAcrValues.length > 0) {
+    params.push(`acr_values="${escapeQuotedString(normalizedAcrValues.join(' '))}"`);
+  }
+
+  if (options.maxAge !== undefined) {
+    params.push(`max_age="${String(validateMaxAge(options.maxAge))}"`);
   }
 
   params.push(`resource_metadata="${escapeQuotedString(options.resourceMetadataUrl)}"`);
@@ -189,6 +248,51 @@ export const insufficientScopeResponse = (
       'cache-control': NO_STORE_CACHE_CONTROL,
     }),
   );
+};
+
+/**
+ * Builds an RFC 9470 `401 Unauthorized` JSON response with a Bearer
+ * `insufficient_user_authentication` challenge carrying `acr_values` and `max_age`, and
+ * `Cache-Control: no-store`. Throws a `RangeError` when `maxAge` is not a non-negative integer.
+ */
+export const insufficientUserAuthenticationResponse = (
+  options: InsufficientUserAuthenticationResponseOptions,
+): HttpServerResponse.HttpServerResponse => {
+  const errorDescription =
+    options.errorDescription ?? DEFAULT_INSUFFICIENT_USER_AUTHENTICATION_DESCRIPTION;
+  const challenge = formatBearerChallenge({
+    resourceMetadataUrl: options.resourceMetadataUrl,
+    error: 'insufficient_user_authentication',
+    errorDescription,
+    scope: options.scope,
+    acrValues: options.acrValues,
+    maxAge: options.maxAge,
+  });
+  const acrValues = options.acrValues?.filter((acr) => acr.length > 0) ?? [];
+  const body = {
+    error: 'insufficient_user_authentication',
+    error_description: errorDescription,
+    acr_values: acrValues.length > 0 ? acrValues.join(' ') : undefined,
+    max_age: options.maxAge,
+  };
+  return HttpServerResponse.jsonUnsafe(body, { status: HTTP_UNAUTHORIZED }).pipe(
+    HttpServerResponse.setHeaders({
+      'www-authenticate': challenge,
+      'cache-control': NO_STORE_CACHE_CONTROL,
+    }),
+  );
+};
+
+/**
+ * Returns `maxAge` when it is a non-negative integer number of seconds, as RFC 9470 requires, and
+ * throws a `RangeError` otherwise.
+ */
+const validateMaxAge = (maxAge: number): number => {
+  if (!Number.isSafeInteger(maxAge) || maxAge < 0) {
+    throw new RangeError(`max_age must be a non-negative integer, got ${String(maxAge)}.`);
+  }
+
+  return maxAge;
 };
 
 /**

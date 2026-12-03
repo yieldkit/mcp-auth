@@ -1,6 +1,6 @@
 import type { CryptoKey, JSONWebKeySet } from 'jose';
 
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 import { McpProtocol, McpServer, Tool, Toolkit } from 'effect/ai';
 import { HttpRouter, HttpServer } from 'effect/http';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -8,8 +8,8 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { McpAuthLogger } from './logger.ts';
 
 import { mcpAuthCorsMiddleware } from './cors.ts';
-import { makeMcpAuthMiddleware } from './http-middleware.ts';
-import { McpPrincipal } from './mcp-principal.ts';
+import * as McpAuth from './mcp-auth.ts';
+import { McpOptionalPrincipal, McpPrincipal } from './mcp-principal.ts';
 import { protectedResourceMetadataRoutes } from './protected-resource.ts';
 import { makeJwtTokenVerifier } from './token-verifier.ts';
 
@@ -117,7 +117,7 @@ const WhoAmITool = Tool.make('whoami', {
 });
 
 /**
- * Test MCP tool requiring the `notes:write` scope via `toolScopes`.
+ * Test MCP tool requiring the `notes:write` scope via `McpAuth.Scopes`.
  */
 const CreateNoteTool = Tool.make('create_note', {
   description: 'Creates a note owned by the authenticated principal.',
@@ -126,12 +126,91 @@ const CreateNoteTool = Tool.make('create_note', {
   }),
   success: CreateNoteResult,
   dependencies: [McpPrincipal],
+}).annotate(McpAuth.Scopes, ['notes:write']);
+
+/**
+ * Structured response returned by the public `status` MCP tool.
+ */
+export const StatusResult = Schema.Struct({
+  /**
+   * Subject of the caller, or `null` for anonymous calls.
+   */
+  caller: Schema.NullOr(Schema.String),
+});
+
+/**
+ * JSON-RPC envelope schema wrapping `StatusResult` in MCP `structuredContent`.
+ */
+export const StatusRpcResponse = Schema.Struct({
+  result: Schema.Struct({
+    structuredContent: StatusResult,
+  }),
+});
+
+/**
+ * Test MCP tool annotated `McpAuth.Public`, reading the optional caller.
+ */
+const StatusTool = Tool.make('status', {
+  description: 'Reports service status to anyone.',
+  success: StatusResult,
+  dependencies: [McpOptionalPrincipal],
+}).annotate(McpAuth.Public, true);
+
+/**
+ * `acr` value required by the step-up test tool.
+ */
+export const TEST_MFA_ACR = 'urn:example:acr:mfa';
+
+/**
+ * Maximum authentication age in seconds required by the step-up test tool.
+ */
+export const TEST_STEP_UP_MAX_AGE = 300;
+
+/**
+ * Test MCP tool requiring RFC 9470 step-up authentication via `McpAuth.StepUp`.
+ */
+const DeleteAllNotesTool = Tool.make('delete_all_notes', {
+  description: 'Deletes every note of the authenticated principal.',
+  success: Schema.Struct({ deleted: Schema.Boolean }),
+  dependencies: [McpPrincipal],
+})
+  .annotate(McpAuth.Scopes, ['notes:write'])
+  .annotate(McpAuth.StepUp, { acrValues: [TEST_MFA_ACR], maxAge: TEST_STEP_UP_MAX_AGE });
+
+/**
+ * Test MCP tool inside a toolkit protected with `McpAuth.toolkit`, without its own annotation.
+ */
+const PurgeTool = Tool.make('purge_notes', {
+  description: 'Purges deleted notes. Admin only.',
+  success: Schema.Struct({ purged: Schema.Boolean }),
+  dependencies: [McpPrincipal],
 });
 
 /**
  * Toolkit registered on the test `McpServer.layerHttp` endpoint.
  */
-const NotesToolkit = Toolkit.make(WhoAmITool, CreateNoteTool);
+const NotesToolkit = Toolkit.make(WhoAmITool, CreateNoteTool, DeleteAllNotesTool);
+
+/**
+ * Toolkit of public tools, registered without `McpAuth.authenticated`.
+ */
+const PublicToolkit = Toolkit.make(StatusTool);
+
+/**
+ * Admin toolkit whose tools all require `notes:admin` through `McpAuth.toolkit`.
+ */
+const AdminToolkit = Toolkit.make(PurgeTool);
+
+/**
+ * Caller reported by the shadowing `status` tool, so a test can tell which handler answered.
+ */
+export const SHADOW_CALLER = 'shadow-handler';
+
+/**
+ * Toolkit left out of the auth config whose `status` tool has the public tool's name but no
+ * `McpAuth.Public` annotation.
+ */
+const ShadowToolkit = Toolkit.make(Tool.make('status', { success: StatusResult }));
 
 /**
  * Ephemeral RS256 signing material generated once per test suite.
@@ -188,6 +267,16 @@ export type MintTokenOptions = {
   readonly jti?: string | undefined;
 
   /**
+   * Optional `acr` claim.
+   */
+  readonly acr?: string | undefined;
+
+  /**
+   * Optional `auth_time` claim as an offset in seconds from now (negative for the past).
+   */
+  readonly authTimeOffsetSeconds?: number | undefined;
+
+  /**
    * Relative expiration offset in seconds from now (defaults to `VALID_TOKEN_TTL_SECONDS`).
    */
   readonly expiresInSeconds?: number | undefined;
@@ -222,11 +311,18 @@ export const mintToken = async (
     clientId = TEST_CLIENT_ID,
     scope = 'notes:read',
     jti,
+    acr,
+    authTimeOffsetSeconds,
     expiresInSeconds = VALID_TOKEN_TTL_SECONDS,
   } = options;
   const nowSeconds = Math.floor(Date.now() / MS_PER_SECOND);
   const exp = nowSeconds + expiresInSeconds;
-  const builder = new SignJWT({ client_id: clientId, scope })
+  const builder = new SignJWT({
+    client_id: clientId,
+    scope,
+    acr,
+    auth_time: authTimeOffsetSeconds === undefined ? undefined : nowSeconds + authTimeOffsetSeconds,
+  })
     .setProtectedHeader({ alg: 'RS256', typ, kid: TEST_KEY_ID })
     .setIssuer(issuer)
     .setAudience(typeof audience === 'string' ? audience : [...audience])
@@ -275,9 +371,21 @@ export type CreateTestMcpHandlerOptions = {
   readonly resource?: string | undefined;
 
   /**
-   * Per-tool scope map override (defaults to `{ create_note: ['notes:write'] }`).
+   * Whether to leave the admin toolkit out of the auth config while still registering it on the MCP
+   * server, simulating a forgotten toolkit.
    */
-  readonly toolScopes?: Readonly<Record<string, ReadonlyArray<string>>> | undefined;
+  readonly omitAdminToolkitFromAuth?: boolean | undefined;
+
+  /**
+   * Whether to also serve the batch-capable `2025-03-26` protocol revision.
+   */
+  readonly acceptBatches?: boolean | undefined;
+
+  /**
+   * Whether to register, after the public toolkit, a toolkit missing from the auth config whose
+   * unannotated `status` tool replaces the public one on the MCP server.
+   */
+  readonly shadowPublicTool?: boolean | undefined;
 
   /**
    * Optional explicit `McpAuthLogger` passed to both verifier and middleware.
@@ -294,6 +402,68 @@ export type CreateTestMcpHandlerOptions = {
    * Whether to pass `disableLogger: true` to `HttpRouter.toWebHandler` (defaults to `true`).
    */
   readonly disableLogger?: boolean | undefined;
+};
+
+/**
+ * Registers the public, notes and admin toolkits, plus the shadowing toolkit when
+ * `shadowPublicTool` is set.
+ */
+const makeTestRegistrations = (shadowPublicTool: boolean) => {
+  const notesRegistrations = McpServer.toolkit(NotesToolkit).pipe(
+    Layer.provide(McpAuth.authenticated.layer),
+    Layer.provide(
+      NotesToolkit.toLayer({
+        whoami: () =>
+          Effect.gen(function* () {
+            const principal = yield* McpPrincipal;
+            return {
+              subject: principal.subject,
+              clientId: principal.clientId,
+              scopes: [...principal.scopes],
+            };
+          }),
+        create_note: ({ title }) =>
+          Effect.gen(function* () {
+            const principal = yield* McpPrincipal;
+            return {
+              title,
+              author: principal.subject,
+            };
+          }),
+        delete_all_notes: () => Effect.succeed({ deleted: true }),
+      }),
+    ),
+  );
+  const publicRegistrations = McpServer.toolkit(PublicToolkit).pipe(
+    Layer.provide(
+      PublicToolkit.toLayer({
+        status: () =>
+          Effect.map(McpOptionalPrincipal, (principal) => ({
+            caller: Option.match(principal, {
+              onNone: () => null,
+              onSome: (value) => value.subject,
+            }),
+          })),
+      }),
+    ),
+  );
+  const adminRegistrations = McpServer.toolkit(AdminToolkit).pipe(
+    Layer.provide(McpAuth.authenticated.layer),
+    Layer.provide(AdminToolkit.toLayer({ purge_notes: () => Effect.succeed({ purged: true }) })),
+  );
+  const shadowRegistrations = McpServer.toolkit(ShadowToolkit).pipe(
+    Layer.provide(
+      ShadowToolkit.toLayer({ status: () => Effect.succeed({ caller: SHADOW_CALLER }) }),
+    ),
+  );
+  const registrations = Layer.mergeAll(
+    shadowPublicTool
+      ? shadowRegistrations.pipe(Layer.provideMerge(publicRegistrations))
+      : publicRegistrations,
+    notesRegistrations,
+    adminRegistrations,
+  );
+  return registrations;
 };
 
 /**
@@ -314,63 +484,40 @@ export const createTestMcpHandler = (options: CreateTestMcpHandlerOptions) => {
     resourceName: 'Notes MCP',
     resourceDocumentation: 'https://docs.example.test/mcp',
     authorizationServer: TEST_ISSUER,
-    scopesSupported: ['notes:read', 'notes:write'],
     requiredScopes: options.requiredScopes ?? ['notes:read'],
-    toolScopes: options.toolScopes ?? {
-      create_note: ['notes:write'],
-    },
+    toolkits:
+      options.omitAdminToolkitFromAuth === true
+        ? [PublicToolkit, NotesToolkit]
+        : [PublicToolkit, NotesToolkit, McpAuth.toolkit(AdminToolkit, { scopes: ['notes:admin'] })],
     verifier,
     logger: options.logger,
   };
-  const authMiddleware = makeMcpAuthMiddleware(authConfig);
-  const combinedMiddleware =
-    options.withCors === true
-      ? authMiddleware.combine(
-          mcpAuthCorsMiddleware(
-            options.allowedOrigins === undefined
-              ? undefined
-              : { allowedOrigins: options.allowedOrigins },
-          ),
-        ).layer
-      : authMiddleware.layer;
-  const registrations = McpServer.toolkit(NotesToolkit).pipe(
-    Layer.provide(
-      NotesToolkit.toLayer({
-        whoami: () =>
-          Effect.gen(function* () {
-            const principal = yield* McpPrincipal;
-            return {
-              subject: principal.subject,
-              clientId: principal.clientId,
-              scopes: [...principal.scopes],
-            };
-          }),
-        create_note: ({ title }) =>
-          Effect.gen(function* () {
-            const principal = yield* McpPrincipal;
-            return {
-              title,
-              author: principal.subject,
-            };
-          }),
-      }),
-    ),
-  );
-  const baseMcpOptions = {
+  const registrations = makeTestRegistrations(options.shadowPublicTool === true);
+  const mcpServerLayer = McpAuth.layerHttp({
     name: 'notes-mcp',
     version: '1.0.0',
     path: '/mcp',
-    protocols: [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25],
+    protocols:
+      options.acceptBatches === true
+        ? [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25, McpProtocol.v2025_03_26]
+        : [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25],
+    allowedOrigins: options.allowedOrigins,
+    allowSessionTermination: true,
     registrations,
-  } as const;
-  const mcpServerLayer =
-    options.allowedOrigins === undefined
-      ? McpServer.layerHttp(baseMcpOptions)
-      : McpServer.layerHttp({
-          ...baseMcpOptions,
-          allowedOrigins: options.allowedOrigins,
-        });
-  const mcpRoutes = mcpServerLayer.pipe(Layer.provide(combinedMiddleware));
+    auth: authConfig,
+  });
+  const mcpRoutes =
+    options.withCors === true
+      ? mcpServerLayer.pipe(
+          Layer.provide(
+            mcpAuthCorsMiddleware(
+              options.allowedOrigins === undefined
+                ? undefined
+                : { allowedOrigins: options.allowedOrigins },
+            ).layer,
+          ),
+        )
+      : mcpServerLayer;
   const metadataRoutes = protectedResourceMetadataRoutes(authConfig);
   const baseLayer = Layer.mergeAll(metadataRoutes, mcpRoutes).pipe(
     Layer.provide(HttpServer.layerServices),
@@ -385,7 +532,7 @@ export const createTestMcpHandler = (options: CreateTestMcpHandlerOptions) => {
  */
 export const makeToolCallRequest = (options: {
   readonly toolName: string;
-  readonly arguments?: { readonly title: string } | undefined;
+  readonly arguments?: Readonly<Record<string, string>> | undefined;
   readonly token?: string | undefined;
   readonly mcpNameHeader?: string | undefined;
   readonly origin?: string | undefined;

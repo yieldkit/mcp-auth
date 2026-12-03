@@ -112,8 +112,8 @@ writeFileSync(
   join(consumer, 'smoke.ts'),
   `import {
   makeJwtTokenVerifier,
-  makeMcpAuthMiddleware,
   makeOktaTokenVerifier,
+  McpAuth,
   mcpAuthCorsMiddleware,
   McpPrincipal,
   protectedResourceMetadataRoutes,
@@ -145,14 +145,14 @@ const WhoAmI = Tool.make('whoami', {
   description: 'Returns subject.',
   success: Schema.Struct({ subject: Schema.String }),
   dependencies: [McpPrincipal],
-});
+}).annotate(McpAuth.Scopes, ['notes:read']);
 const SmokeToolkit = Toolkit.make(WhoAmI);
 
 const config = {
   resource: RESOURCE,
   authorizationServer: ISSUER,
-  scopesSupported: ['notes:read'],
   requiredScopes: ['notes:read'],
+  toolkits: [SmokeToolkit],
   verifier: makeJwtTokenVerifier({
     issuer: ISSUER,
     audience: RESOURCE,
@@ -162,8 +162,8 @@ const config = {
   logger: customLogger,
 };
 
-const auth = makeMcpAuthMiddleware(config).combine(mcpAuthCorsMiddleware()).layer;
 const registrations = McpServer.toolkit(SmokeToolkit).pipe(
+  Layer.provide(McpAuth.authenticated.layer),
   Layer.provide(
     SmokeToolkit.toLayer({
       whoami: () =>
@@ -174,13 +174,14 @@ const registrations = McpServer.toolkit(SmokeToolkit).pipe(
     }),
   ),
 );
-const mcpRoutes = McpServer.layerHttp({
+const mcpRoutes = McpAuth.layerHttp({
   name: 'smoke-mcp',
   version: '1.0.0',
   path: '/mcp',
   protocols: [McpProtocol.v2026_07_28],
   registrations,
-}).pipe(Layer.provide(auth));
+  auth: config,
+}).pipe(Layer.provide(mcpAuthCorsMiddleware().layer));
 const app = Layer.mergeAll(protectedResourceMetadataRoutes(config), mcpRoutes).pipe(
   Layer.provide(HttpServer.layerServices),
 );

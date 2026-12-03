@@ -15,6 +15,6 @@ Include the affected version, the `effect` version, the runtime (Node or Bun), r
 Most useful are reports where `@yieldkit/mcp-auth` breaks a guarantee in its [token verification](docs/token-verification.md), [middleware](docs/middleware.md) or [logging](docs/logging.md) documentation:
 
 - An access token with a wrong signature, wrong `typ`, wrong `iss`, missing/mismatched scalar `aud`, expired `exp`, or rejected `introspect` result is accepted.
-- Per-operation `toolScopes` can be bypassed via header spoofing (`Mcp-Name`), legacy MCP protocol requests, or JSON-RPC batch payloads.
+- A tool runs with less protection than its `McpAuth` annotations or its `McpAuth.toolkit` rules declare, for example through header spoofing (`Mcp-Name`), legacy MCP protocol requests, JSON-RPC batch payloads, or a tool registered under the same name as a configured one.
 - A raw Bearer access token or `Authorization` header appears in a log record or error response.
 - Unsanitized characters can inject headers via `WWW-Authenticate`.

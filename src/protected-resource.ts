@@ -3,6 +3,10 @@ import type { Layer } from 'effect';
 import { Schema } from 'effect';
 import { HttpRouter, HttpServerResponse } from 'effect/http';
 
+import type { ToolkitEntry } from './tool-annotations.ts';
+
+import { buildAuthPolicy } from './auth-policy.ts';
+
 /**
  * Well-known prefix defined by RFC 9728 §3.1 for OAuth 2.0 Protected Resource Metadata.
  */
@@ -110,9 +114,21 @@ export type ProtectedResourceMetadataConfig = {
   readonly authorizationServer: string;
 
   /**
-   * OAuth 2.1 scopes advertised by this MCP server.
+   * Toolkits registered on the MCP server. Their `McpAuth` scopes are advertised in
+   * `scopes_supported`.
    */
-  readonly scopesSupported: ReadonlyArray<string>;
+  readonly toolkits?: ReadonlyArray<ToolkitEntry> | undefined;
+
+  /**
+   * Base scopes required on every authenticated request, advertised in `scopes_supported`.
+   */
+  readonly requiredScopes?: ReadonlyArray<string> | undefined;
+
+  /**
+   * Scopes advertised in `scopes_supported` without being required by any tool, such as
+   * `offline_access`.
+   */
+  readonly additionalScopesSupported?: ReadonlyArray<string> | undefined;
 
   /**
    * Optional human-readable display name for this MCP server.
@@ -174,8 +190,9 @@ export const canonicalizeResourceUri = (raw: string): string => {
 
 /**
  * Builds the RFC 9728 OAuth 2.0 Protected Resource Metadata document for `config`, canonicalizing
- * `config.resource` and omitting `scopes_supported` when `config.scopesSupported` is empty. Throws
- * a `TypeError` when `config.resource` is not a valid absolute URL.
+ * `config.resource`. `scopes_supported` lists `requiredScopes` plus every scope declared with
+ * `McpAuth.Scopes` or `McpAuth.toolkit`, and is omitted when there are none. Throws a `TypeError`
+ * when `config.resource` is not a valid absolute URL or an annotation is invalid.
  */
 export const buildProtectedResourceMetadata = (
   config: ProtectedResourceMetadataConfig,
@@ -185,8 +202,9 @@ export const buildProtectedResourceMetadata = (
     authorization_servers: [config.authorizationServer],
     bearer_methods_supported: ['header'],
   };
-  if (config.scopesSupported.length > 0) {
-    metadata.scopes_supported = [...config.scopesSupported];
+  const { scopesSupported } = buildAuthPolicy(config);
+  if (scopesSupported.length > 0) {
+    metadata.scopes_supported = [...scopesSupported];
   }
 
   if (config.resourceName !== undefined) {

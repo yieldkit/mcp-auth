@@ -4,7 +4,7 @@ MCP OAuth 2.1 clients discover which authorization server protects an MCP server
 
 ## Mounting the metadata routes
 
-Pass the same config object to `protectedResourceMetadataRoutes` and merge it with your MCP routes:
+Pass the same config object you give `McpAuth.layerHttp` as `auth` to `protectedResourceMetadataRoutes` and merge it with your MCP routes:
 
 ```ts
 import { protectedResourceMetadataRoutes } from '@yieldkit/mcp-auth';
@@ -12,11 +12,14 @@ import { protectedResourceMetadataRoutes } from '@yieldkit/mcp-auth';
 const metadataRoutes = protectedResourceMetadataRoutes({
   resource: 'https://mcp.example.com/mcp',
   authorizationServer: 'https://auth.example.com',
-  scopesSupported: ['notes:read', 'notes:write'],
+  requiredScopes: ['notes:read'],
+  toolkits: [NotesToolkit],
   resourceName: 'Notes MCP',
   resourceDocumentation: 'https://docs.example.com/mcp',
 });
 ```
+
+`scopes_supported` is worked out from `requiredScopes`, every `McpAuth.Scopes` annotation in `toolkits`, the scopes of `McpAuth.toolkit` entries, and `additionalScopesSupported` (for scopes such as `offline_access` that no tool requires). Sharing the config object keeps the advertised scopes equal to the enforced ones.
 
 `protectedResourceMetadataRoutes` registers `GET` and `OPTIONS` handlers on:
 

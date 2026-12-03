@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Layer, Predicate } from 'effect';
+import { Cause, Effect, Exit, Layer, Option, Predicate } from 'effect';
 import { HttpRouter, HttpServer, HttpServerResponse } from 'effect/http';
 import { SignJWT } from 'jose';
 import { beforeAll, describe, expect, it, vi } from 'vite-plus/test';
@@ -16,7 +16,7 @@ import {
   TEST_RESOURCE,
   TEST_SUBJECT,
 } from './mcp-auth.fixture.ts';
-import { McpPrincipal } from './mcp-principal.ts';
+import { McpOptionalPrincipal } from './mcp-principal.ts';
 import { makeJwtTokenVerifier } from './token-verifier.ts';
 
 const HTTP_OK = 200;
@@ -179,7 +179,7 @@ describe('makeJwtTokenVerifier', () => {
     const outageMiddleware = makeMcpAuthMiddleware({
       resource: TEST_RESOURCE,
       authorizationServer: TEST_ISSUER,
-      scopesSupported: ['notes:read'],
+      toolkits: [],
     });
     const outageWeb = HttpRouter.toWebHandler(
       HttpRouter.add('GET', '/mcp', HttpServerResponse.text('ok')).pipe(
@@ -209,7 +209,7 @@ describe('makeJwtTokenVerifier', () => {
     const errorMiddleware = makeMcpAuthMiddleware({
       resource: TEST_RESOURCE,
       authorizationServer: TEST_ISSUER,
-      scopesSupported: ['notes:read'],
+      toolkits: [],
     });
     const errorWeb = HttpRouter.toWebHandler(
       HttpRouter.add('GET', '/mcp', HttpServerResponse.text('ok')).pipe(
@@ -254,7 +254,7 @@ describe('makeJwtTokenVerifier', () => {
     const authMiddleware = makeMcpAuthMiddleware({
       resource: TEST_RESOURCE,
       authorizationServer: TEST_ISSUER,
-      scopesSupported: ['notes:read'],
+      toolkits: [],
       verifier,
     });
     const web = HttpRouter.toWebHandler(
@@ -294,14 +294,14 @@ describe('makeJwtTokenVerifier', () => {
     const authMiddleware = makeMcpAuthMiddleware({
       resource: TEST_RESOURCE,
       authorizationServer: `${pathIssuer}/`,
-      scopesSupported: ['notes:read'],
+      toolkits: [],
       requiredScopes: ['notes:read'],
     });
     const route = HttpRouter.add(
       'GET',
       '/mcp',
       Effect.gen(function* () {
-        const principal = yield* McpPrincipal;
+        const principal = Option.getOrThrow(yield* McpOptionalPrincipal);
         return HttpServerResponse.jsonUnsafe({ subject: principal.subject });
       }),
     ).pipe(Layer.provide(authMiddleware.layer));

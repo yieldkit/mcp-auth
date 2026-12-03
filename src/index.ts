@@ -17,9 +17,17 @@ export {
   McpAuthLoggerService,
   noopMcpAuthLogger,
 } from './logger.ts';
+export type {
+  ProtectedToolkit,
+  StepUpRequirement,
+  ToolkitEntry,
+  ToolkitRequirements,
+} from './tool-annotations.ts';
+export * as McpAuth from './mcp-auth.ts';
 export {
   hasAllScopes,
   hasScope,
+  McpOptionalPrincipal,
   McpPrincipal,
   McpPrincipalData,
   missingScopes,
@@ -48,10 +56,12 @@ export type {
   BearerChallengeErrorCode,
   BearerChallengeOptions,
   InsufficientScopeResponseOptions,
+  InsufficientUserAuthenticationResponseOptions,
   UnauthorizedResponseOptions,
 } from './www-authenticate.ts';
 export {
   formatBearerChallenge,
   insufficientScopeResponse,
+  insufficientUserAuthenticationResponse,
   unauthorizedResponse,
 } from './www-authenticate.ts';
