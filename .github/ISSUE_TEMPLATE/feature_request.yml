@@ -1,0 +1,25 @@
+name: Feature request
+description: Propose a new authentication option, logger integration, metadata field, or scope helper.
+title: 'feat: '
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Which OAuth 2.1 or MCP server workflow do you need to support, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The API or behaviour you have in mind, with a code sample.
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Custom verifiers, middleware composition, or other workarounds you considered.

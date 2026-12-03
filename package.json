@@ -1,0 +1,77 @@
+{
+  "name": "@yieldkit/mcp-auth",
+  "version": "0.1.0",
+  "description": "OAuth 2.1 authentication, RFC 9728 Protected Resource Metadata, and per-operation scope enforcement for Effect MCP servers.",
+  "keywords": [
+    "effect",
+    "effect-ts",
+    "jwt",
+    "mcp",
+    "model-context-protocol",
+    "oauth",
+    "oauth2",
+    "rfc-9068",
+    "rfc-9728"
+  ],
+  "homepage": "https://github.com/yieldkit/mcp-auth#readme",
+  "bugs": "https://github.com/yieldkit/mcp-auth/issues",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yieldkit/mcp-auth.git"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "LICENSE",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "check": "effect-tsgo vp check",
+    "lint:fix": "effect-tsgo vp check --fix",
+    "prepack": "vp pack",
+    "prepare": "vp config",
+    "ready": "pnpm check && vp test",
+    "test": "vp test",
+    "test:package": "node scripts/package-smoke.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "jose": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "catalog:",
+    "@types/node": "catalog:",
+    "@yieldkit/logger": "catalog:",
+    "@yieldkit/oxlint-config": "catalog:",
+    "effect": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "effect": "~4.1.7"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.25.1",
+      "onFail": "download"
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || ^24.11.0 || >=26.0.0"
+  }
+}

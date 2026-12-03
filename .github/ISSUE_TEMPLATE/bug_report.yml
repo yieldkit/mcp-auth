@@ -1,0 +1,48 @@
+name: Bug report
+description: Token verification, scope enforcement, RFC 9728 metadata, WWW-Authenticate headers, CORS, or logging behaves unexpectedly.
+title: 'bug: '
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: '@yieldkit/mcp-auth version'
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: effect
+    attributes:
+      label: effect version
+      placeholder: 4.1.7
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime
+      description: Node or Bun version.
+      placeholder: Node 24.11.0
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: The smallest program that shows the problem (using localJwks and synthetic tokens). Use made-up hosts and secrets.
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: The HTTP status, WWW-Authenticate header, error, or log record observed.
+    validations:
+      required: true

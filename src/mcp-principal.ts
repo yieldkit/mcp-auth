@@ -1,0 +1,101 @@
+import { Context, Schema } from 'effect';
+
+/**
+ * Verified OAuth 2.1 access token claims exposed to MCP request handlers.
+ */
+export const McpPrincipalData = Schema.Struct({
+  /**
+   * Subject identifier (`sub`) of the authenticated user or workload.
+   */
+  subject: Schema.String,
+
+  /**
+   * OAuth 2.1 client identifier (`client_id`) that obtained the access token.
+   */
+  clientId: Schema.String,
+
+  /**
+   * Expected resource URI audience (`aud`) matched for this MCP server.
+   */
+  audience: Schema.String,
+
+  /**
+   * Granted OAuth 2.1 scopes parsed from the token's `scope` claim.
+   */
+  scopes: Schema.Array(Schema.String),
+
+  /**
+   * Optional unique token identifier (`jti`), or `null` when absent.
+   */
+  jti: Schema.NullOr(Schema.String),
+
+  /**
+   * Authorization server issuer URL (`iss`) that minted the access token.
+   */
+  issuer: Schema.String,
+
+  /**
+   * Expiration timestamp (`exp`) in Unix epoch seconds.
+   */
+  expiresAt: Schema.Finite,
+
+  /**
+   * Raw compact JWS bearer token presented in the `Authorization` header.
+   */
+  rawToken: Schema.String,
+
+  /**
+   * Full verified JWT payload claims map for downstream inspection.
+   */
+  claims: Schema.Record(Schema.String, Schema.Unknown),
+});
+
+/**
+ * TypeScript representation of a verified MCP OAuth 2.1 principal.
+ */
+export type McpPrincipalData = typeof McpPrincipalData.Type;
+
+/**
+ * Request-scoped Effect service holding the authenticated OAuth 2.1 principal for the current MCP
+ * request. Declare `McpPrincipal` in tool dependencies or yield it inside handlers wrapped by
+ * `makeMcpAuthMiddleware`.
+ */
+export class McpPrincipal extends Context.Service<McpPrincipal, McpPrincipalData>()(
+  '@yieldkit/mcp-auth/McpPrincipal',
+) {}
+
+/**
+ * Returns `true` when `principal` holds the exact requested OAuth 2.1 `scope`.
+ */
+export const hasScope = (principal: McpPrincipalData, scope: string): boolean =>
+  principal.scopes.includes(scope);
+
+/**
+ * Returns `true` when `principal` holds every scope listed in `requiredScopes`. Returns `true` when
+ * `requiredScopes` is empty.
+ */
+export const hasAllScopes = (
+  principal: McpPrincipalData,
+  requiredScopes: ReadonlyArray<string>,
+): boolean => missingScopes(principal, requiredScopes).length === 0;
+
+/**
+ * Returns the deduplicated list of scopes from `requiredScopes` that are not granted to
+ * `principal`, preserving their first-seen order.
+ */
+export const missingScopes = (
+  principal: McpPrincipalData,
+  requiredScopes: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const granted = new Set(principal.scopes);
+  const seen = new Set<string>();
+  const missing: Array<string> = [];
+  for (const scope of requiredScopes) {
+    if (!granted.has(scope) && !seen.has(scope)) {
+      seen.add(scope);
+      missing.push(scope);
+    }
+  }
+
+  return missing;
+};
