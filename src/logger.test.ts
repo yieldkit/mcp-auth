@@ -363,8 +363,8 @@ describe('pluggable MCP auth logging', () => {
     const authMiddleware = makeMcpAuthMiddleware({
       resource: resourceWithQuery,
       authorizationServer: TEST_ISSUER,
-      scopesSupported: ['notes:read'],
-      toolScopes: { [targetUri]: ['notes:read'] },
+      requiredScopes: ['notes:read'],
+      toolkits: [],
       verifier,
       logger,
     });

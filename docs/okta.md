@@ -1,6 +1,6 @@
 # Securing an MCP server with Okta
 
-Okta issues verifiable JWT access tokens from **Custom Authorization Servers** (including the built-in `default` server). Because Okta's access tokens use `typ: "JWT"`, `cid` (for the client ID), and `scp` (a JSON string array for scopes) instead of RFC 9068's `typ: "at+jwt"`, `client_id`, and space-delimited `scope`, pair `makeMcpAuthMiddleware` with the built-in `makeOktaTokenVerifier`.
+Okta issues verifiable JWT access tokens from **Custom Authorization Servers** (including the built-in `default` server). Because Okta's access tokens use `typ: "JWT"`, `cid` (for the client ID), and `scp` (a JSON string array for scopes) instead of RFC 9068's `typ: "at+jwt"`, `client_id`, and space-delimited `scope`, pass the built-in `makeOktaTokenVerifier` as the `verifier` of your auth config.
 
 ## 1. Configure an Okta Custom Authorization Server
 
@@ -29,8 +29,8 @@ Pass `makeOktaTokenVerifier` as `verifier` on `McpAuthConfig` and publish RFC 97
 
 ```ts
 import {
+  McpAuth,
   McpPrincipal,
-  makeMcpAuthMiddleware,
   makeOktaTokenVerifier,
   mcpAuthCorsMiddleware,
   protectedResourceMetadataRoutes,
@@ -42,21 +42,6 @@ import { McpProtocol, McpServer, Tool, Toolkit } from 'effect/ai';
 const OKTA_ISSUER = 'https://dev-123456.okta.com/oauth2/aus1234567890abcdef';
 const MCP_RESOURCE = 'https://mcp.example.com/mcp';
 
-const authConfig: McpAuthConfig = {
-  resource: MCP_RESOURCE,
-  resourceName: 'Notes MCP',
-  authorizationServer: OKTA_ISSUER,
-  scopesSupported: ['notes:read', 'notes:write'],
-  requiredScopes: ['notes:read'],
-  toolScopes: {
-    create_note: ['notes:write'],
-  },
-  verifier: makeOktaTokenVerifier({
-    issuer: OKTA_ISSUER,
-    audience: MCP_RESOURCE,
-  }),
-};
-
 const WhoAmI = Tool.make('whoami', {
   description: 'Returns the authenticated Okta subject and client.',
   success: Schema.Struct({
@@ -67,9 +52,29 @@ const WhoAmI = Tool.make('whoami', {
   dependencies: [McpPrincipal],
 });
 
-const NotesToolkit = Toolkit.make(WhoAmI);
+const CreateNote = Tool.make('create_note', {
+  description: 'Creates a note owned by the caller.',
+  parameters: Schema.Struct({ title: Schema.String }),
+  success: Schema.Struct({ title: Schema.String, author: Schema.String }),
+  dependencies: [McpPrincipal],
+}).annotate(McpAuth.Scopes, ['notes:write']);
+
+const NotesToolkit = Toolkit.make(WhoAmI, CreateNote);
+
+const authConfig: McpAuthConfig = {
+  resource: MCP_RESOURCE,
+  resourceName: 'Notes MCP',
+  authorizationServer: OKTA_ISSUER,
+  requiredScopes: ['notes:read'],
+  toolkits: [NotesToolkit],
+  verifier: makeOktaTokenVerifier({
+    issuer: OKTA_ISSUER,
+    audience: MCP_RESOURCE,
+  }),
+};
 
 const registrations = McpServer.toolkit(NotesToolkit).pipe(
+  Layer.provide(McpAuth.authenticated.layer),
   Layer.provide(
     NotesToolkit.toLayer({
       whoami: () =>
@@ -81,26 +86,25 @@ const registrations = McpServer.toolkit(NotesToolkit).pipe(
             scopes: [...principal.scopes],
           };
         }),
+      create_note: ({ title }) =>
+        Effect.map(McpPrincipal, (principal) => ({ title, author: principal.subject })),
     }),
   ),
 );
 
 const allowedOrigins = ['https://inspector.example.com'];
 
-const authMiddleware = makeMcpAuthMiddleware(authConfig).combine(
-  mcpAuthCorsMiddleware({ allowedOrigins }),
-).layer;
-
 export const OktaMcpRoutes = Layer.mergeAll(
   protectedResourceMetadataRoutes(authConfig),
-  McpServer.layerHttp({
+  McpAuth.layerHttp({
     name: 'notes-mcp',
     version: '1.0.0',
     path: '/mcp',
     allowedOrigins,
     protocols: [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25],
     registrations,
-  }).pipe(Layer.provide(authMiddleware)),
+    auth: authConfig,
+  }).pipe(Layer.provide(mcpAuthCorsMiddleware({ allowedOrigins }).layer)),
 );
 ```
 

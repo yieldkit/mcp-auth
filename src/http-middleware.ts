@@ -1,51 +1,51 @@
-import { Effect } from 'effect';
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import type { HttpServerResponse } from 'effect/http';
 
+import { Clock, Effect, Option } from 'effect';
+import { HttpRouter, HttpServerRequest } from 'effect/http';
+
+import type { AuthPolicy, RequestRequirements } from './auth-policy.ts';
+import type { DPoPRequestContext } from './dpop-request.ts';
+import type { DPoPConfig } from './dpop.ts';
 import type { McpAuthLogger } from './logger.ts';
 import type { McpPrincipalData } from './mcp-principal.ts';
 import type { McpTokenErrorCode, McpTokenVerifier } from './token-verifier.ts';
+import type { ToolkitEntry } from './tool-annotations.ts';
+import type { ChallengeScheme, DPoPChallengeOptions } from './www-authenticate.ts';
 
-import { emitAuthLog, stripUriQueryAndFragment } from './logger.ts';
-import { McpPrincipal, missingScopes } from './mcp-principal.ts';
-import { canonicalizeResourceUri, protectedResourceMetadataUrl } from './protected-resource.ts';
 import {
-  buildToolScopeMap,
-  combineStepUpScopes,
-  extractJsonRpcTargets,
+  buildAuthPolicy,
   resolveOperationTargets,
-  resolveRequiredScopes,
-} from './scope-policy.ts';
+  resolveRequestRequirements,
+} from './auth-policy.ts';
+import { attachNextNonce, challengeFor, checkProofOfPossession } from './dpop-request.ts';
+import { resolveDPoPConfig } from './dpop.ts';
+import {
+  badRequestResponse,
+  parseAuthorizationHeader,
+  readJsonRpcOperations,
+  safeRequestPath,
+  serviceUnavailableResponse,
+} from './http-request.ts';
+import { emitAuthLog, stripUriQueryAndFragment } from './logger.ts';
+import { McpOptionalPrincipal, missingScopes } from './mcp-principal.ts';
+import { canonicalizeResourceUri, protectedResourceMetadataUrl } from './protected-resource.ts';
+import { combineStepUpScopes, mergeStepUps, satisfiesStepUp } from './step-up.ts';
 import { makeJwtTokenVerifier } from './token-verifier.ts';
-import { insufficientScopeResponse, unauthorizedResponse } from './www-authenticate.ts';
+import {
+  insufficientScopeResponse,
+  insufficientUserAuthenticationResponse,
+  unauthorizedResponse,
+} from './www-authenticate.ts';
 
 /**
- * Prefix of an RFC 6750 Bearer `Authorization` header (matched case-insensitively).
+ * Milliseconds per second, used to compare `auth_time` with the current time.
  */
-const BEARER_PREFIX = 'bearer ';
+const MS_PER_SECOND = 1000;
 
 /**
- * HTTP status code returned when `Mcp-Name` contradicts the JSON-RPC POST body target.
- */
-const HTTP_BAD_REQUEST = 400;
-
-/**
- * HTTP status code returned when remote JWKS retrieval or token introspection is unavailable.
- */
-const HTTP_SERVICE_UNAVAILABLE = 503;
-
-/**
- * Pattern matching any character outside visible US-ASCII (`%x21-7E`), used to reject whitespace
- * and control characters inside Bearer credentials before invoking a token verifier.
- */
-const INVALID_BEARER_TOKEN_CHAR_PATTERN = /[^\u0021-\u007e]/;
-
-/**
- * Cache-Control header value preventing intermediaries from caching auth or validation errors.
- */
-const NO_STORE_CACHE_CONTROL = 'no-store';
-
-/**
- * Configuration for authenticating an Effect `McpServer.layerHttp` endpoint with OAuth 2.1.
+ * Configuration for authenticating an Effect `McpServer.layerHttp` endpoint with OAuth 2.1. Pass
+ * the same object to `protectedResourceMetadataRoutes` so the advertised scopes match the enforced
+ * ones.
  */
 export type McpAuthConfig = {
   /**
@@ -74,21 +74,25 @@ export type McpAuthConfig = {
   readonly jwksUri?: string | undefined;
 
   /**
-   * Full list of OAuth 2.1 scopes supported by this MCP server.
+   * Every toolkit registered on the MCP server, plain or wrapped with `McpAuth.toolkit` to apply
+   * rules to all of its tools. Each tool's auth rule comes from its `McpAuth` annotations
+   * (`McpAuth.Public`, `McpAuth.Scopes`, `McpAuth.StepUp`) combined with its toolkit's rules. A
+   * `tools/call` for a tool that is not in one of these toolkits is rejected with `400 Bad
+   * Request`.
    */
-  readonly scopesSupported: ReadonlyArray<string>;
+  readonly toolkits: ReadonlyArray<ToolkitEntry>;
 
   /**
-   * Base OAuth 2.1 scopes required on every authenticated MCP request.
+   * Base OAuth 2.1 scopes required on every authenticated MCP request, including resource reads and
+   * prompts. Calls to public tools do not need them.
    */
   readonly requiredScopes?: ReadonlyArray<string> | undefined;
 
   /**
-   * Additional per-tool, per-prompt, or per-resource scopes keyed by operation target name or URI.
-   * Enforced across all MCP protocol versions via both `Mcp-Name` headers and JSON-RPC POST
-   * bodies.
+   * Scopes advertised in RFC 9728 `scopes_supported` without being required by any tool, such as
+   * `offline_access`. Never enforced.
    */
-  readonly toolScopes?: Readonly<Record<string, ReadonlyArray<string>>> | undefined;
+  readonly additionalScopesSupported?: ReadonlyArray<string> | undefined;
 
   /**
    * Optional custom token verifier replacing the default `makeJwtTokenVerifier`.
@@ -105,14 +109,20 @@ export type McpAuthConfig = {
    * back to `McpAuthLoggerService` in the fiber context and then Effect's ambient logger.
    */
   readonly logger?: McpAuthLogger | undefined;
+
+  /**
+   * DPoP (RFC 9449) settings. Set them to accept sender-constrained access tokens sent with the
+   * `DPoP` scheme and to enable `McpAuth.DPoP`; set `required: true` to reject Bearer tokens.
+   */
+  readonly dpop?: DPoPConfig | undefined;
 };
 
 /**
  * Effect 4 `HttpRouter.Middleware` type returned by `makeMcpAuthMiddleware`, providing
- * `McpPrincipal` into request-scoped MCP handlers.
+ * `McpOptionalPrincipal` into request-scoped MCP handlers.
  */
 export type McpAuthMiddleware = HttpRouter.Middleware<{
-  provides: McpPrincipal;
+  provides: McpOptionalPrincipal;
   handles: never;
   error: never;
   requires: never;
@@ -121,18 +131,11 @@ export type McpAuthMiddleware = HttpRouter.Middleware<{
 }>;
 
 /**
- * Result of parsing an incoming HTTP `Authorization` header for a Bearer token.
- */
-type BearerHeaderParse =
-  | { readonly kind: 'missing' }
-  | { readonly kind: 'malformed' }
-  | { readonly kind: 'token'; readonly token: string };
-
-/**
- * Result of authenticating and authorizing an incoming MCP HTTP request.
+ * Result of authenticating and authorizing an incoming MCP HTTP request. `principal` is `undefined`
+ * for an anonymous call to public tools.
  */
 type RequestAuthOutcome =
-  | { readonly ok: true; readonly principal: McpPrincipalData }
+  | { readonly ok: true; readonly principal: McpPrincipalData | undefined }
   | { readonly ok: false; readonly response: HttpServerResponse.HttpServerResponse };
 
 /**
@@ -145,14 +148,9 @@ type ResolvedAuthContext = {
   readonly resource: string;
 
   /**
-   * Base OAuth 2.1 scopes required on every authenticated request.
+   * Authorization rules built from the toolkits' `McpAuth` annotations.
    */
-  readonly baseScopes: ReadonlyArray<string>;
-
-  /**
-   * Prototype-safe map of per-target additional OAuth 2.1 scopes.
-   */
-  readonly toolScopeMap: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly policy: AuthPolicy;
 
   /**
    * Canonical RFC 9728 Protected Resource Metadata URL advertised in challenges.
@@ -168,20 +166,59 @@ type ResolvedAuthContext = {
    * Optional explicit logger instance passed on `McpAuthConfig`.
    */
   readonly logger: McpAuthLogger | undefined;
+
+  /**
+   * DPoP settings and the facts proof checks need.
+   */
+  readonly dpop: DPoPRequestContext;
+};
+
+/**
+ * Request facts shared by the authorization steps of one MCP HTTP request.
+ */
+type RequestFacts = {
+  /**
+   * HTTP method of the request.
+   */
+  readonly method: string;
+
+  /**
+   * Request path without query string, for logs.
+   */
+  readonly path: string;
+
+  /**
+   * Operation targets without query strings, for logs.
+   */
+  readonly targets: ReadonlyArray<string>;
+
+  /**
+   * What the request needs, derived from the tool rules.
+   */
+  readonly requirements: RequestRequirements;
+
+  /**
+   * Scheme the access token was sent with, or `undefined` without a token.
+   */
+  readonly scheme: ChallengeScheme | undefined;
 };
 
 /**
  * Creates a route-scoped Effect 4 `HttpRouter.middleware` that authenticates incoming MCP HTTP
- * requests using OAuth 2.1 Bearer access tokens, enforces base and per-operation scopes across all
- * MCP protocol versions with RFC 9728 / MCP incremental scope `WWW-Authenticate` challenges, and
- * provides `McpPrincipal` into the request context for `McpServer.layerHttp` tools and resources.
- * Throws a `TypeError` when `config.resource` (or default JWKS URL) is not a valid absolute URL.
+ * requests with OAuth 2.1 Bearer access tokens and enforces the auth rules declared on each tool
+ * with `McpAuth.Public`, `McpAuth.Scopes`, and `McpAuth.StepUp`. Missing or insufficient
+ * credentials receive RFC 9728 / RFC 6750 / RFC 9470 `WWW-Authenticate` challenges.
+ *
+ * Provides `McpOptionalPrincipal` to `McpServer.layerHttp` handlers: the verified caller, or
+ * `Option.none()` on an anonymous call to a public tool. Attach `McpAuth.authenticated` to
+ * protected toolkits to turn it into `McpPrincipal`. Throws a `TypeError` when `config.resource`
+ * (or the default JWKS URL) is not a valid absolute URL, or when an annotation is contradictory or
+ * malformed.
  */
 export const makeMcpAuthMiddleware = (config: McpAuthConfig): McpAuthMiddleware => {
   const canonicalResource = canonicalizeResourceUri(config.resource);
   const metadataUrl = protectedResourceMetadataUrl(canonicalResource);
-  const toolScopeMap = buildToolScopeMap(config.toolScopes);
-  const baseScopes = config.requiredScopes ?? [];
+  const policy = buildAuthPolicy(config);
   const verifyToken =
     config.verifier ??
     makeJwtTokenVerifier({
@@ -193,13 +230,19 @@ export const makeMcpAuthMiddleware = (config: McpAuthConfig): McpAuthMiddleware 
     });
   const authContext: ResolvedAuthContext = {
     resource: stripUriQueryAndFragment(canonicalResource),
-    baseScopes,
-    toolScopeMap,
+    policy,
     metadataUrl,
     verifyToken,
     logger: config.logger,
+    dpop: {
+      dpop: config.dpop === undefined ? undefined : resolveDPoPConfig(config.dpop),
+      origin: new URL(canonicalResource).origin,
+      metadataUrl,
+      resource: stripUriQueryAndFragment(canonicalResource),
+      logger: config.logger,
+    },
   };
-  const middleware = HttpRouter.middleware<{ provides: McpPrincipal }>()((httpEffect) =>
+  const middleware = HttpRouter.middleware<{ provides: McpOptionalPrincipal }>()((httpEffect) =>
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const outcome = yield* authenticateRequest(request, authContext);
@@ -207,15 +250,18 @@ export const makeMcpAuthMiddleware = (config: McpAuthConfig): McpAuthMiddleware 
         return outcome.response;
       }
 
-      return yield* Effect.provideService(httpEffect, McpPrincipal, outcome.principal);
+      const caller =
+        outcome.principal === undefined ? Option.none() : Option.some(outcome.principal);
+      const response = yield* Effect.provideService(httpEffect, McpOptionalPrincipal, caller);
+      return yield* attachNextNonce(response, outcome.principal, authContext.dpop);
     }),
   );
   return middleware;
 };
 
 /**
- * Runs Bearer header parsing, token verification, and base/per-operation scope enforcement for one
- * MCP HTTP request.
+ * Runs JSON-RPC target resolution, Bearer header parsing, token verification, and tool rule
+ * enforcement for one MCP HTTP request.
  */
 const authenticateRequest = (
   request: HttpServerRequest.HttpServerRequest,
@@ -223,167 +269,226 @@ const authenticateRequest = (
 ): Effect.Effect<RequestAuthOutcome> =>
   Effect.gen(function* () {
     const path = safeRequestPath(request.url);
-    const parsedHeader = parseBearerHeader(request.headers['authorization']);
-    if (parsedHeader.kind !== 'token') {
-      const event =
-        parsedHeader.kind === 'missing' ? 'mcp.auth.missing_token' : 'mcp.auth.malformed_header';
-      const level = parsedHeader.kind === 'missing' ? 'debug' : 'warn';
-      yield* emitAuthLog(context.logger, level, event, {
+    const parsedHeader = parseAuthorizationHeader(
+      request.headers['authorization'],
+      context.dpop.dpop !== undefined,
+    );
+    if (parsedHeader.kind === 'malformed') {
+      yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.malformed_header', {
         resource: context.resource,
         method: request.method,
         path,
-      });
-      return { ok: false, response: bearerHeaderErrorResponse(parsedHeader, context.metadataUrl) };
-    }
-
-    const verified = yield* Effect.result(context.verifyToken(parsedHeader.token));
-    if (verified._tag === 'Failure') {
-      yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.token_invalid', {
-        resource: context.resource,
-        method: request.method,
-        path,
-        code: verified.failure.code,
-        reason: verified.failure.reason,
       });
       return {
         ok: false,
-        response: verificationFailureResponse(verified.failure, context.metadataUrl),
+        response: unauthorizedResponse({
+          resourceMetadataUrl: context.metadataUrl,
+          error: 'invalid_token',
+          errorDescription: 'Malformed Authorization header.',
+          dpop: challengeFor(context.dpop.dpop, undefined, false),
+        }),
       };
     }
 
-    return yield* authorizeRequestScopes(verified.success, request, path, context);
-  });
-
-/**
- * Builds the `401 Unauthorized` response for a missing or malformed `Authorization` header.
- */
-const bearerHeaderErrorResponse = (
-  parsed: { readonly kind: 'missing' } | { readonly kind: 'malformed' },
-  metadataUrl: string,
-): HttpServerResponse.HttpServerResponse => {
-  if (parsed.kind === 'missing') {
-    return unauthorizedResponse({ resourceMetadataUrl: metadataUrl });
-  }
-
-  return unauthorizedResponse({
-    resourceMetadataUrl: metadataUrl,
-    error: 'invalid_token',
-    errorDescription: 'Malformed Authorization header.',
-  });
-};
-
-/**
- * Checks base and per-operation (`Mcp-Name` header and JSON-RPC POST body) scopes against
- * `principal`, returning `400 Bad Request` on header/body mismatch or `403` when any required scope
- * is missing.
- */
-const authorizeRequestScopes = (
-  principal: McpPrincipalData,
-  request: HttpServerRequest.HttpServerRequest,
-  path: string,
-  context: ResolvedAuthContext,
-): Effect.Effect<RequestAuthOutcome> =>
-  Effect.gen(function* () {
-    const bodyTargets =
-      request.method === 'POST' &&
-      (context.toolScopeMap.size > 0 || request.headers['mcp-name'] !== undefined)
-        ? yield* readJsonRpcTargets(request)
-        : [];
+    const operations = request.method === 'POST' ? yield* readJsonRpcOperations(request) : [];
+    const bodyTargets = operations.flatMap((operation) =>
+      operation.target === undefined ? [] : [operation.target],
+    );
     const targetResolution = resolveOperationTargets(request.headers['mcp-name'], bodyTargets);
     if (!targetResolution.ok) {
       yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.header_target_mismatch', {
         resource: context.resource,
         method: request.method,
         path,
-        subject: principal.subject,
-        clientId: principal.clientId,
         reason: targetResolution.reason,
       });
-      return {
-        ok: false,
-        response: badRequestResponse(targetResolution.reason),
-      };
+      return { ok: false, response: badRequestResponse(targetResolution.reason) };
     }
 
-    const logTargets = targetResolution.targets.map(stripUriQueryAndFragment);
-    const requiredScopes = resolveRequiredScopes(
-      context.baseScopes,
-      context.toolScopeMap,
-      targetResolution.targets,
-    );
-    const missing = missingScopes(principal, requiredScopes);
-    if (missing.length > 0) {
-      const challengeScopes = combineStepUpScopes(principal, requiredScopes);
-      yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.insufficient_scope', {
+    const facts: RequestFacts = {
+      method: request.method,
+      path,
+      targets: targetResolution.targets.map(stripUriQueryAndFragment),
+      requirements: resolveRequestRequirements(context.policy, operations),
+      scheme: parsedHeader.kind === 'token' ? parsedHeader.scheme : undefined,
+    };
+    // DELETE ends a legacy session. When anonymous callers may open sessions they must be able to
+    // close them, and the session id itself is the credential Effect checks.
+    const anonymousAllowed =
+      (facts.requirements.kind === 'requirements' && facts.requirements.anonymousAllowed) ||
+      (request.method === 'DELETE' && context.policy.allowsAnonymous);
+    if (parsedHeader.kind === 'missing' && anonymousAllowed) {
+      yield* emitAuthLog(context.logger, 'debug', 'mcp.auth.anonymous', {
+        resource: context.resource,
+        method: facts.method,
+        path,
+        targets: facts.targets,
+      });
+      return { ok: true, principal: undefined };
+    }
+
+    if (parsedHeader.kind === 'missing') {
+      yield* emitAuthLog(context.logger, 'debug', 'mcp.auth.missing_token', {
         resource: context.resource,
         method: request.method,
         path,
-        subject: principal.subject,
-        clientId: principal.clientId,
-        targets: logTargets,
+      });
+      return {
+        ok: false,
+        response: unauthorizedResponse({
+          resourceMetadataUrl: context.metadataUrl,
+          scope: facts.requirements.kind === 'requirements' ? facts.requirements.scopes : undefined,
+          dpop: challengeFor(context.dpop.dpop, undefined, requiresDPoP(facts.requirements)),
+        }),
+      };
+    }
+
+    return yield* authenticateToken(parsedHeader, request, facts, context);
+  });
+
+/**
+ * Verifies the access token, checks DPoP proof of possession, and enforces the tool rules.
+ */
+const authenticateToken = (
+  credentials: { readonly scheme: ChallengeScheme; readonly token: string },
+  request: HttpServerRequest.HttpServerRequest,
+  facts: RequestFacts,
+  context: ResolvedAuthContext,
+): Effect.Effect<RequestAuthOutcome> =>
+  Effect.gen(function* () {
+    const verified = yield* Effect.result(context.verifyToken(credentials.token));
+    if (verified._tag === 'Failure') {
+      yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.token_invalid', {
+        resource: context.resource,
+        method: request.method,
+        path: facts.path,
+        code: verified.failure.code,
+        reason: verified.failure.reason,
+      });
+      return {
+        ok: false,
+        response: verificationFailureResponse(
+          verified.failure,
+          context.metadataUrl,
+          challengeFor(context.dpop.dpop, credentials.scheme, requiresDPoP(facts.requirements)),
+        ),
+      };
+    }
+
+    const possession = yield* checkProofOfPossession(
+      verified.success,
+      {
+        scheme: credentials.scheme,
+        token: credentials.token,
+        proof: request.headers['dpop'],
+        method: request.method,
+        // The path the client addressed, before router prefixes were stripped from `url`.
+        path: safeRequestPath(request.originalUrl),
+        toolRequiresDPoP: requiresDPoP(facts.requirements),
+      },
+      context.dpop,
+    );
+    if (!possession.ok) {
+      return possession;
+    }
+
+    return yield* authorizePrincipal(possession.principal, facts, context);
+  });
+
+/**
+ * Whether a tool the request calls is annotated `McpAuth.DPoP` or sits in a DPoP toolkit.
+ */
+const requiresDPoP = (requirements: RequestRequirements): boolean =>
+  requirements.kind === 'requirements' && requirements.dpop;
+
+/**
+ * Enforces the request's tool rules against a verified `principal`: rejects unknown tools with
+ * `400`, lets public-only requests through, then checks RFC 9470 step-up (`401`) and scopes
+ * (`403`).
+ */
+const authorizePrincipal = (
+  principal: McpPrincipalData,
+  facts: RequestFacts,
+  context: ResolvedAuthContext,
+): Effect.Effect<RequestAuthOutcome> =>
+  Effect.gen(function* () {
+    const callerFields = {
+      resource: context.resource,
+      method: facts.method,
+      path: facts.path,
+      subject: principal.subject,
+      clientId: principal.clientId,
+      targets: facts.targets,
+    };
+    const requirements = facts.requirements;
+    const dpop = challengeFor(context.dpop.dpop, facts.scheme, requiresDPoP(requirements));
+    if (requirements.kind === 'unknown_tool') {
+      yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.unknown_tool', {
+        ...callerFields,
+        tool:
+          requirements.tool === undefined ? undefined : stripUriQueryAndFragment(requirements.tool),
+      });
+      return { ok: false, response: badRequestResponse('Unknown tool.') };
+    }
+
+    if (requirements.anonymousAllowed) {
+      yield* emitAuthLog(context.logger, 'debug', 'mcp.auth.authenticated', {
+        ...callerFields,
+        jti: principal.jti ?? undefined,
+        scopes: principal.scopes,
+      });
+      return { ok: true, principal };
+    }
+
+    const missing = missingScopes(principal, requirements.scopes);
+    const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / MS_PER_SECOND);
+    const stepUpMet = requirements.stepUps.every((stepUp) =>
+      satisfiesStepUp(principal, stepUp, nowSeconds),
+    );
+    if (!stepUpMet) {
+      // The new token must satisfy every step-up of the request, not only the failing ones.
+      const challenge = mergeStepUps(requirements.stepUps);
+      yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.insufficient_user_authentication', {
+        ...callerFields,
+        acrValues: challenge.acrValues,
+        maxAge: challenge.maxAge,
+      });
+      return {
+        ok: false,
+        response: insufficientUserAuthenticationResponse({
+          resourceMetadataUrl: context.metadataUrl,
+          acrValues: challenge.acrValues,
+          maxAge: challenge.maxAge,
+          scope:
+            missing.length > 0 ? combineStepUpScopes(principal, requirements.scopes) : undefined,
+          dpop,
+        }),
+      };
+    }
+
+    if (missing.length > 0) {
+      yield* emitAuthLog(context.logger, 'warn', 'mcp.auth.insufficient_scope', {
+        ...callerFields,
         missingScopes: missing,
-        requiredScopes,
+        requiredScopes: requirements.scopes,
       });
       return {
         ok: false,
         response: insufficientScopeResponse({
           resourceMetadataUrl: context.metadataUrl,
-          scope: challengeScopes,
+          scope: combineStepUpScopes(principal, requirements.scopes),
+          dpop,
         }),
       };
     }
 
     yield* emitAuthLog(context.logger, 'debug', 'mcp.auth.authenticated', {
-      resource: context.resource,
-      method: request.method,
-      path,
-      subject: principal.subject,
-      clientId: principal.clientId,
+      ...callerFields,
       jti: principal.jti ?? undefined,
       scopes: principal.scopes,
-      targets: logTargets,
     });
     return { ok: true, principal };
   });
-
-/**
- * Strips any query string or fragment from `requestUrl` so logged request paths never echo query
- * secrets.
- */
-const safeRequestPath = (requestUrl: string): string => {
-  const parsed = URL.parse(requestUrl, 'http://localhost');
-  if (parsed !== null) {
-    return parsed.pathname;
-  }
-
-  const queryIndex = requestUrl.indexOf('?');
-  return queryIndex === -1 ? requestUrl : requestUrl.slice(0, queryIndex);
-};
-
-/**
- * Reads operation targets from Effect's cached `request.json` body, returning an empty list when
- * the request body is not valid JSON so downstream MCP handlers emit their own JSON-RPC parse
- * error.
- */
-const readJsonRpcTargets = (
-  request: HttpServerRequest.HttpServerRequest,
-): Effect.Effect<ReadonlyArray<string>> =>
-  Effect.map(Effect.result(request.json), (parsed) =>
-    parsed._tag === 'Success' ? extractJsonRpcTargets(parsed.success) : [],
-  );
-
-/**
- * Builds a `400 Bad Request` JSON response when request routing headers contradict the JSON-RPC
- * body.
- */
-const badRequestResponse = (description: string): HttpServerResponse.HttpServerResponse =>
-  HttpServerResponse.jsonUnsafe(
-    {
-      error: 'invalid_request',
-      error_description: description,
-    },
-    { status: HTTP_BAD_REQUEST },
-  ).pipe(HttpServerResponse.setHeader('cache-control', NO_STORE_CACHE_CONTROL));
 
 /**
  * Maps a token verification error to its corresponding `401`, `403`, or `503` HTTP response.
@@ -395,13 +500,14 @@ const verificationFailureResponse = (
     readonly requiredScopes?: ReadonlyArray<string> | undefined;
   },
   metadataUrl: string,
+  dpop: DPoPChallengeOptions | undefined,
 ): HttpServerResponse.HttpServerResponse => {
   if (failure.code === 'temporarily_unavailable') {
     return serviceUnavailableResponse(failure.reason);
   }
 
   if (failure.code === 'missing_token') {
-    return unauthorizedResponse({ resourceMetadataUrl: metadataUrl });
+    return unauthorizedResponse({ resourceMetadataUrl: metadataUrl, dpop });
   }
 
   if (failure.code === 'insufficient_scope') {
@@ -409,6 +515,7 @@ const verificationFailureResponse = (
       resourceMetadataUrl: metadataUrl,
       scope: failure.requiredScopes ?? [],
       errorDescription: failure.reason,
+      dpop,
     });
   }
 
@@ -416,38 +523,6 @@ const verificationFailureResponse = (
     resourceMetadataUrl: metadataUrl,
     error: 'invalid_token',
     errorDescription: failure.reason,
+    dpop,
   });
-};
-
-/**
- * Builds a `503 Service Unavailable` JSON response when token verification cannot reach its
- * upstream JWKS or introspection dependency.
- */
-const serviceUnavailableResponse = (description: string): HttpServerResponse.HttpServerResponse =>
-  HttpServerResponse.jsonUnsafe(
-    {
-      error: 'temporarily_unavailable',
-      error_description: description,
-    },
-    { status: HTTP_SERVICE_UNAVAILABLE },
-  ).pipe(HttpServerResponse.setHeader('cache-control', NO_STORE_CACHE_CONTROL));
-
-/**
- * Parses an HTTP `Authorization` header value into a missing, malformed, or Bearer token result.
- */
-const parseBearerHeader = (header: string | undefined): BearerHeaderParse => {
-  if (header === undefined) {
-    return { kind: 'missing' };
-  }
-
-  if (!header.toLowerCase().startsWith(BEARER_PREFIX)) {
-    return { kind: 'malformed' };
-  }
-
-  const token = header.slice(BEARER_PREFIX.length).trim();
-  if (token.length === 0 || INVALID_BEARER_TOKEN_CHAR_PATTERN.test(token)) {
-    return { kind: 'malformed' };
-  }
-
-  return { kind: 'token', token };
 };

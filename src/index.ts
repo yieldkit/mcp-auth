@@ -1,5 +1,7 @@
 export type { McpAuthCorsMiddleware, McpAuthCorsOptions } from './cors.ts';
 export { mcpAuthCorsMiddleware } from './cors.ts';
+export type { DPoPAlgorithm, DPoPConfig, DPoPNonceProvider, DPoPReplayCache } from './dpop.ts';
+export { DPOP_ALGORITHMS, makeMemoryDPoPReplayCache } from './dpop.ts';
 export type { McpAuthConfig, McpAuthMiddleware } from './http-middleware.ts';
 export { makeMcpAuthMiddleware } from './http-middleware.ts';
 export type {
@@ -17,9 +19,17 @@ export {
   McpAuthLoggerService,
   noopMcpAuthLogger,
 } from './logger.ts';
+export type {
+  ProtectedToolkit,
+  StepUpRequirement,
+  ToolkitEntry,
+  ToolkitRequirements,
+} from './tool-annotations.ts';
+export * as McpAuth from './mcp-auth.ts';
 export {
   hasAllScopes,
   hasScope,
+  McpOptionalPrincipal,
   McpPrincipal,
   McpPrincipalData,
   missingScopes,
@@ -47,11 +57,15 @@ export { makeJwtTokenVerifier, McpTokenVerificationError } from './token-verifie
 export type {
   BearerChallengeErrorCode,
   BearerChallengeOptions,
+  ChallengeScheme,
+  DPoPChallengeOptions,
   InsufficientScopeResponseOptions,
+  InsufficientUserAuthenticationResponseOptions,
   UnauthorizedResponseOptions,
 } from './www-authenticate.ts';
 export {
   formatBearerChallenge,
   insufficientScopeResponse,
+  insufficientUserAuthenticationResponse,
   unauthorizedResponse,
 } from './www-authenticate.ts';

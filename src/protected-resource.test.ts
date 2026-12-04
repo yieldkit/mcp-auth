@@ -67,7 +67,7 @@ describe('Protected Resource Metadata (RFC 9728)', () => {
     const doc = buildProtectedResourceMetadata({
       resource: 'https://mcp.example.com/',
       authorizationServer: TEST_ISSUER,
-      scopesSupported: ['notes:read', 'notes:write'],
+      requiredScopes: ['notes:read', 'notes:write'],
       resourceName: 'Notes MCP',
     });
     expect(Schema.decodeSync(ProtectedResourceMetadata)(doc)).toEqual({
@@ -86,7 +86,7 @@ describe('Protected Resource Metadata (RFC 9728)', () => {
     const docWithEmptyScopes = buildProtectedResourceMetadata({
       resource: TEST_RESOURCE,
       authorizationServer: TEST_ISSUER,
-      scopesSupported: [],
+      requiredScopes: [],
     });
     expect('scopes_supported' in docWithEmptyScopes).toBe(false);
     expect(Schema.decodeSync(ProtectedResourceMetadata)(docWithEmptyScopes)).toEqual({
@@ -107,7 +107,7 @@ describe('Protected Resource Metadata (RFC 9728)', () => {
       expect(Schema.decodeUnknownSync(ProtectedResourceMetadata)(pathBody)).toEqual({
         resource: TEST_RESOURCE,
         authorization_servers: [TEST_ISSUER],
-        scopes_supported: ['notes:read', 'notes:write'],
+        scopes_supported: ['notes:read', 'notes:write', 'notes:admin'],
         bearer_methods_supported: ['header'],
         resource_name: 'Notes MCP',
         resource_documentation: 'https://docs.example.test/mcp',
@@ -142,7 +142,7 @@ describe('Protected Resource Metadata (RFC 9728)', () => {
           protectedResourceMetadataRoutes({
             resource,
             authorizationServer: TEST_ISSUER,
-            scopesSupported: ['notes:read'],
+            requiredScopes: ['notes:read'],
           }).pipe(Layer.provide(HttpServer.layerServices)),
           { disableLogger: true },
         );
@@ -164,13 +164,13 @@ describe('Protected Resource Metadata (RFC 9728)', () => {
       protectedResourceMetadataRoutes({
         resource: first,
         authorizationServer: TEST_ISSUER,
-        scopesSupported: ['notes:read'],
+        requiredScopes: ['notes:read'],
       }),
       protectedResourceMetadataRoutes(
         {
           resource: second,
           authorizationServer: TEST_ISSUER,
-          scopesSupported: ['notes:write'],
+          requiredScopes: ['notes:write'],
         },
         { includeRootAlias: false },
       ),

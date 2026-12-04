@@ -4,7 +4,7 @@ MCP OAuth 2.1 clients discover which authorization server protects an MCP server
 
 ## Mounting the metadata routes
 
-Pass the same config object to `protectedResourceMetadataRoutes` and merge it with your MCP routes:
+Pass the same config object you give `McpAuth.layerHttp` as `auth` to `protectedResourceMetadataRoutes` and merge it with your MCP routes:
 
 ```ts
 import { protectedResourceMetadataRoutes } from '@yieldkit/mcp-auth';
@@ -12,16 +12,21 @@ import { protectedResourceMetadataRoutes } from '@yieldkit/mcp-auth';
 const metadataRoutes = protectedResourceMetadataRoutes({
   resource: 'https://mcp.example.com/mcp',
   authorizationServer: 'https://auth.example.com',
-  scopesSupported: ['notes:read', 'notes:write'],
+  requiredScopes: ['notes:read'],
+  toolkits: [NotesToolkit],
   resourceName: 'Notes MCP',
   resourceDocumentation: 'https://docs.example.com/mcp',
 });
 ```
 
+`scopes_supported` is worked out from `requiredScopes`, every `McpAuth.Scopes` annotation in `toolkits`, the scopes of `McpAuth.toolkit` entries, and `additionalScopesSupported` (for scopes such as `offline_access` that no tool requires). Sharing the config object keeps the advertised scopes equal to the enforced ones.
+
 `protectedResourceMetadataRoutes` registers `GET` and `OPTIONS` handlers on:
 
 - `/.well-known/oauth-protected-resource` (unless `{ includeRootAlias: false }` is passed for a non-root resource when mounting multiple MCP endpoints on one router)
 - `/.well-known/oauth-protected-resource<pathname>` whenever `resource` has a non-root path (for example `/.well-known/oauth-protected-resource/mcp`)
+
+With `dpop` on the config, the document also lists `dpop_signing_alg_values_supported` and `dpop_bound_access_tokens_required` (RFC 9449 §5.1).
 
 Responses include `Access-Control-Allow-Origin: *` and `Cache-Control: public, max-age=300`.
 

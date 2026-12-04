@@ -9,13 +9,13 @@ Auth0 can issue RFC 9068 (`at+jwt`) access tokens and accepts the RFC 8707 `reso
 | Concern                                                                   | Auth0                 | `@yieldkit/mcp-auth`                                  |
 | ------------------------------------------------------------------------- | --------------------- | ----------------------------------------------------- |
 | Protected Resource Metadata (`/.well-known/oauth-protected-resource`)     | No                    | `protectedResourceMetadataRoutes`                     |
-| `401` / `403` with `WWW-Authenticate`                                     | No                    | `makeMcpAuthMiddleware`                               |
+| `401` / `403` with `WWW-Authenticate`                                     | No                    | `McpAuth.layerHttp`                                   |
 | Authorization server metadata (`/.well-known/oauth-authorization-server`) | Yes                   | No                                                    |
 | User login, MFA, social and enterprise connections                        | Yes (Universal Login) | No                                                    |
 | Client registration (manual, CIMD, DCR)                                   | Yes                   | No                                                    |
 | Consent and RBAC (which scopes a user may get)                            | Yes                   | No                                                    |
 | Access token signature, `typ`, `iss`, `aud`, `exp` checks                 | No                    | `makeJwtTokenVerifier`                                |
-| Scope checks per MCP tool, resource, or prompt                            | No                    | `requiredScopes` and `toolScopes`                     |
+| Scope checks per MCP tool, resource, or prompt                            | No                    | `requiredScopes` and `McpAuth.Scopes`                 |
 | Calling your own APIs as the user (On-Behalf-Of token exchange)           | Yes                   | Exposes the verified token as `McpPrincipal.rawToken` |
 | Third-party API tokens (Token Vault)                                      | Yes                   | No                                                    |
 
@@ -116,8 +116,8 @@ Auth0's issuer (`iss`) ends with a trailing slash (`https://<tenant>.auth0.com/`
 
 ```ts
 import {
+  McpAuth,
   McpPrincipal,
-  makeMcpAuthMiddleware,
   mcpAuthCorsMiddleware,
   protectedResourceMetadataRoutes,
   type McpAuthConfig,
@@ -127,18 +127,6 @@ import { McpProtocol, McpServer, Tool, Toolkit } from 'effect/ai';
 
 const AUTH0_DOMAIN = 'your-tenant.us.auth0.com';
 const AUTH0_ISSUER = `https://${AUTH0_DOMAIN}/`;
-
-const authConfig: McpAuthConfig = {
-  resource: 'https://mcp.example.com/mcp',
-  resourceName: 'Notes MCP',
-  authorizationServer: AUTH0_ISSUER,
-  jwksUri: `https://${AUTH0_DOMAIN}/.well-known/jwks.json`,
-  scopesSupported: ['notes:read', 'notes:write'],
-  requiredScopes: ['notes:read'],
-  toolScopes: {
-    create_note: ['notes:write'],
-  },
-};
 
 const WhoAmI = Tool.make('whoami', {
   description: 'Returns the authenticated Auth0 subject and client.',
@@ -150,9 +138,26 @@ const WhoAmI = Tool.make('whoami', {
   dependencies: [McpPrincipal],
 });
 
-const NotesToolkit = Toolkit.make(WhoAmI);
+const CreateNote = Tool.make('create_note', {
+  description: 'Creates a note owned by the caller.',
+  parameters: Schema.Struct({ title: Schema.String }),
+  success: Schema.Struct({ title: Schema.String, author: Schema.String }),
+  dependencies: [McpPrincipal],
+}).annotate(McpAuth.Scopes, ['notes:write']);
+
+const NotesToolkit = Toolkit.make(WhoAmI, CreateNote);
+
+const authConfig: McpAuthConfig = {
+  resource: 'https://mcp.example.com/mcp',
+  resourceName: 'Notes MCP',
+  authorizationServer: AUTH0_ISSUER,
+  jwksUri: `https://${AUTH0_DOMAIN}/.well-known/jwks.json`,
+  requiredScopes: ['notes:read'],
+  toolkits: [NotesToolkit],
+};
 
 const registrations = McpServer.toolkit(NotesToolkit).pipe(
+  Layer.provide(McpAuth.authenticated.layer),
   Layer.provide(
     NotesToolkit.toLayer({
       whoami: () =>
@@ -164,26 +169,25 @@ const registrations = McpServer.toolkit(NotesToolkit).pipe(
             scopes: [...principal.scopes],
           };
         }),
+      create_note: ({ title }) =>
+        Effect.map(McpPrincipal, (principal) => ({ title, author: principal.subject })),
     }),
   ),
 );
 
 const allowedOrigins = ['https://inspector.example.com'];
 
-const authMiddleware = makeMcpAuthMiddleware(authConfig).combine(
-  mcpAuthCorsMiddleware({ allowedOrigins }),
-).layer;
-
 export const Auth0McpRoutes = Layer.mergeAll(
   protectedResourceMetadataRoutes(authConfig),
-  McpServer.layerHttp({
+  McpAuth.layerHttp({
     name: 'notes-mcp',
     version: '1.0.0',
     path: '/mcp',
     allowedOrigins,
     protocols: [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25],
     registrations,
-  }).pipe(Layer.provide(authMiddleware)),
+    auth: authConfig,
+  }).pipe(Layer.provide(mcpAuthCorsMiddleware({ allowedOrigins }).layer)),
 );
 ```
 
@@ -193,18 +197,18 @@ export const Auth0McpRoutes = Layer.mergeAll(
 
    ```http
    HTTP/1.1 401 Unauthorized
-   WWW-Authenticate: Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
+   WWW-Authenticate: Bearer scope="notes:read", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
    ```
 
 2. The client fetches `/.well-known/oauth-protected-resource/mcp` and finds `authorization_servers: ["https://your-tenant.us.auth0.com/"]`.
 3. The client fetches Auth0's `/.well-known/oauth-authorization-server` metadata, then registers through CIMD or DCR or uses a client ID it already has.
 4. The client opens Auth0's `/authorize` endpoint with PKCE and `resource=https://mcp.example.com/mcp`. The user signs in through Universal Login and consents to the scopes.
 5. The client exchanges the code at Auth0's `/oauth/token` and calls `/mcp` with `Authorization: Bearer <access token>`.
-6. `makeMcpAuthMiddleware` verifies the token and provides `McpPrincipal` to your tools. A call to `create_note` without `notes:write` receives `403` with `error="insufficient_scope"`.
+6. `McpAuth.layerHttp` verifies the token, and `McpAuth.authenticated` provides `McpPrincipal` to your tools. A call to `create_note` without `notes:write` receives `403` with `error="insufficient_scope"`.
 
 ## Roles and the `permissions` claim
 
-With RBAC on, Auth0 sets the `scope` claim to the requested scopes the user's roles allow. `@yieldkit/mcp-auth` enforces `requiredScopes` and `toolScopes` against `scope` only. A user whose roles lack `notes:write` gets a token without it, and calls to `create_note` return `403 insufficient_scope`.
+With RBAC on, Auth0 sets the `scope` claim to the requested scopes the user's roles allow. `@yieldkit/mcp-auth` enforces `requiredScopes` and `McpAuth.Scopes` against `scope` only. A user whose roles lack `notes:write` gets a token without it, and calls to `create_note` return `403 insufficient_scope`.
 
 With `rfc9068_profile_authz`, Auth0 also adds a `permissions` array listing everything the user's roles allow, whether or not the client requested it. The middleware doesn't use it, but you can read it in a tool, for example to hide tools the user could never call:
 
@@ -283,7 +287,7 @@ When a client requests `openid` for your API, Auth0 issues `aud` as a two-elemen
 ["https://mcp.example.com/mcp", "https://your-tenant.us.auth0.com/userinfo"]
 ```
 
-`makeJwtTokenVerifier` accepts only a single string `aud`, which prevents a token issued for several audiences from being replayed. Keep `scopesSupported` to your MCP API scopes (for example `notes:read`, `notes:write`, and optionally `offline_access`) so clients request only those and Auth0 issues a single-audience token. A client that requests `openid` anyway gets `401 invalid_token`.
+`makeJwtTokenVerifier` accepts only a single string `aud`, which prevents a token issued for several audiences from being replayed. Keep `scopes_supported` to your MCP API scopes so clients request only those and Auth0 issues a single-audience token. It lists `requiredScopes` and the annotated scopes; add `additionalScopesSupported: ['offline_access']` if clients should get refresh tokens. A client that requests `openid` anyway gets `401 invalid_token`.
 
 ### `resource` is ignored when `audience` is also sent
 

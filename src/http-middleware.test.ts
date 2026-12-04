@@ -44,7 +44,7 @@ describe('OAuth 2.1 MCP HTTP middleware and McpServer integration', () => {
       const response = await web.handler(makeToolCallRequest({ toolName: 'whoami' }));
       expect(response.status).toBe(HTTP_UNAUTHORIZED);
       expect(response.headers.get('www-authenticate')).toBe(
-        `Bearer resource_metadata="${TEST_METADATA_URL}"`,
+        `Bearer scope="notes:read", resource_metadata="${TEST_METADATA_URL}"`,
       );
     } finally {
       await web.dispose();
@@ -140,7 +140,7 @@ describe('OAuth 2.1 MCP HTTP middleware and McpServer integration', () => {
     }
   });
 
-  it('enforces toolScopes on legacy 2025-11-25 requests, batches, and rejects spoofed Mcp-Name', async () => {
+  it('enforces McpAuth.Scopes on legacy 2025-11-25 requests, batches, and rejects spoofed Mcp-Name', async () => {
     const web = createTestMcpHandler({ material });
     try {
       const readOnlyToken = await mintToken(material, { scope: 'notes:read' });
@@ -419,8 +419,8 @@ describe('OAuth 2.1 MCP HTTP middleware and McpServer integration', () => {
     }
   });
 
-  it('rejects spoofed Mcp-Name on legacy 2025-11-25 POST even when toolScopes is empty', async () => {
-    const web = createTestMcpHandler({ material, toolScopes: {} });
+  it('rejects spoofed Mcp-Name on legacy 2025-11-25 POST', async () => {
+    const web = createTestMcpHandler({ material });
     try {
       const token = await mintToken(material, { scope: 'notes:read' });
       const initResponse = await web.handler(
@@ -476,7 +476,7 @@ describe('OAuth 2.1 MCP HTTP middleware and McpServer integration', () => {
     const authMiddleware = makeMcpAuthMiddleware({
       resource: TEST_RESOURCE,
       authorizationServer: TEST_ISSUER,
-      scopesSupported: ['notes:read'],
+      toolkits: [],
       verifier: () => {
         verifierCalls += 1;
         return Effect.fail(

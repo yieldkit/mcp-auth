@@ -4,9 +4,9 @@
 [![CI](https://github.com/yieldkit/mcp-auth/actions/workflows/ci.yml/badge.svg)](https://github.com/yieldkit/mcp-auth/actions/workflows/ci.yml)
 [![license](https://img.shields.io/npm/l/@yieldkit/mcp-auth)](LICENSE)
 
-OAuth 2.1 authentication, RFC 9728 Protected Resource Metadata, and per-operation scope enforcement for Effect `McpServer.layerHttp` servers.
+OAuth 2.1 authentication, RFC 9728 Protected Resource Metadata, and per-tool authorization for Effect `McpServer.layerHttp` servers.
 
-Validates RFC 9068 `at+jwt` access tokens with strict single-resource `aud` binding, answers missing or insufficient credentials with RFC 9728 `WWW-Authenticate` challenges, provides `McpPrincipal` to MCP tools, and accepts your own logger instance.
+Validates RFC 9068 `at+jwt` access tokens with strict single-resource `aud` binding, and answers missing or insufficient credentials with RFC 9728 `WWW-Authenticate` challenges. Auth rules are annotations on the tools themselves, so renaming a tool can't detach it from its rule: `McpAuth.Public` for tools anyone may call, `McpAuth.Scopes` for extra scopes, and `McpAuth.StepUp` for RFC 9470 step-up authentication.
 
 ## Install
 
@@ -20,22 +20,13 @@ pnpm add @yieldkit/mcp-auth effect
 
 ```ts
 import {
+  McpAuth,
   McpPrincipal,
-  makeMcpAuthMiddleware,
   mcpAuthCorsMiddleware,
   protectedResourceMetadataRoutes,
 } from '@yieldkit/mcp-auth';
 import { Effect, Layer, Schema } from 'effect';
 import { McpProtocol, McpServer, Tool, Toolkit } from 'effect/ai';
-
-const authConfig = {
-  resource: 'https://mcp.example.com/mcp',
-  resourceName: 'Notes MCP',
-  authorizationServer: 'https://auth.example.com',
-  scopesSupported: ['notes:read', 'notes:write'],
-  requiredScopes: ['notes:read'],
-  toolScopes: { create_note: ['notes:write'] },
-};
 
 const WhoAmI = Tool.make('whoami', {
   description: 'Returns the authenticated OAuth 2.1 subject.',
@@ -43,40 +34,55 @@ const WhoAmI = Tool.make('whoami', {
   dependencies: [McpPrincipal],
 });
 
-const NotesToolkit = Toolkit.make(WhoAmI);
+const CreateNote = Tool.make('create_note', {
+  description: 'Creates a note.',
+  parameters: Schema.Struct({ title: Schema.String }),
+  success: Schema.Struct({ title: Schema.String, author: Schema.String }),
+  dependencies: [McpPrincipal],
+}).annotate(McpAuth.Scopes, ['notes:write']);
+
+const NotesToolkit = Toolkit.make(WhoAmI, CreateNote);
+
+const authConfig = {
+  resource: 'https://mcp.example.com/mcp',
+  resourceName: 'Notes MCP',
+  authorizationServer: 'https://auth.example.com',
+  requiredScopes: ['notes:read'],
+  toolkits: [NotesToolkit],
+};
 
 const registrations = McpServer.toolkit(NotesToolkit).pipe(
+  Layer.provide(McpAuth.authenticated.layer),
   Layer.provide(
     NotesToolkit.toLayer({
-      whoami: () =>
-        Effect.gen(function* () {
-          const principal = yield* McpPrincipal;
-          return { subject: principal.subject };
-        }),
+      whoami: () => Effect.map(McpPrincipal, (principal) => ({ subject: principal.subject })),
+      create_note: ({ title }) =>
+        Effect.map(McpPrincipal, (principal) => ({ title, author: principal.subject })),
     }),
   ),
 );
 
 const allowedOrigins = ['https://inspector.example.com'];
 
-const authMiddleware = makeMcpAuthMiddleware(authConfig).combine(
-  mcpAuthCorsMiddleware({ allowedOrigins }),
-).layer;
-
 export const McpAppRoutes = Layer.mergeAll(
   protectedResourceMetadataRoutes(authConfig),
-  McpServer.layerHttp({
+  McpAuth.layerHttp({
     name: 'notes-mcp',
     version: '1.0.0',
     path: '/mcp',
     allowedOrigins,
     protocols: [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25],
     registrations,
-  }).pipe(Layer.provide(authMiddleware)),
+    auth: authConfig,
+  }).pipe(Layer.provide(mcpAuthCorsMiddleware({ allowedOrigins }).layer)),
 );
 ```
 
-Requests without a Bearer token receive `401 Unauthorized` with `WWW-Authenticate: Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"`. Calls to `create_note` without `notes:write` receive `403 Forbidden` with `error="insufficient_scope"` and the combined step-up scope list.
+Requests without a Bearer token receive `401 Unauthorized` with `WWW-Authenticate: Bearer scope="notes:read", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"`. Calls to `create_note` without `notes:write` receive `403 Forbidden` with `error="insufficient_scope"` and the combined scope list. The metadata document advertises `notes:read` and `notes:write`, worked out from the config and the annotations.
+
+`McpAuth.layerHttp` is `McpServer.layerHttp` with an `auth` option. It authenticates every request and checks, when a tool runs, that it is the tool whose annotations were enforced. `McpAuth.authenticated` provides `McpPrincipal` to the toolkit's handlers. Leave it out and the server doesn't compile, because nothing else provides `McpPrincipal`. A `tools/call` for a tool that isn't in one of the configured `toolkits` is rejected, so a forgotten toolkit can't skip its checks.
+
+See [Authorizing tools](docs/authorization.md) for public tools, step-up authentication, rules for a whole toolkit, and the list of mistakes caught at compile time and at startup.
 
 ## Bring your own logger
 
@@ -95,7 +101,7 @@ const myLogger: McpAuthLogger = {
 const auth = makeMcpAuthMiddleware({
   resource: 'https://mcp.example.com/mcp',
   authorizationServer: 'https://auth.example.com',
-  scopesSupported: ['notes:read'],
+  toolkits: [NotesToolkit],
   logger: myLogger,
 });
 ```
@@ -115,7 +121,7 @@ import { Effect } from 'effect';
 const auth = makeMcpAuthMiddleware({
   resource: 'https://mcp.example.com/mcp',
   authorizationServer: 'https://auth.example.com',
-  scopesSupported: ['notes:read'],
+  toolkits: [NotesToolkit],
   introspect: (token) => checkTokenActive(token),
 });
 ```
@@ -136,7 +142,7 @@ const verifier = makeJwtTokenVerifier({
 const auth = makeMcpAuthMiddleware({
   resource: 'https://mcp.example.test/mcp',
   authorizationServer: 'https://auth.example.test',
-  scopesSupported: ['notes:read'],
+  toolkits: [NotesToolkit],
   verifier,
 });
 ```
@@ -145,7 +151,9 @@ const auth = makeMcpAuthMiddleware({
 
 | Page                                                               | Covers                                                                           |
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| [Middleware, scopes and CORS](docs/middleware.md)                  | `makeMcpAuthMiddleware`, `McpPrincipal`, `toolScopes`, `mcpAuthCorsMiddleware`   |
+| [Authorizing tools](docs/authorization.md)                         | `McpAuth.Public`, `McpAuth.Scopes`, `McpAuth.StepUp`, `McpAuth.toolkit`          |
+| [DPoP](docs/dpop.md)                                               | Sender-constrained tokens (RFC 9449), `McpAuth.DPoP`, replay cache, nonces       |
+| [Middleware and CORS](docs/middleware.md)                          | `McpAuth.layerHttp` options, `McpAuth.authenticated`, `mcpAuthCorsMiddleware`    |
 | [Token verification](docs/token-verification.md)                   | `makeJwtTokenVerifier`, `makeOktaTokenVerifier`, RFC 9068 checks, `introspect`   |
 | [Protected Resource Metadata](docs/protected-resource-metadata.md) | `protectedResourceMetadataRoutes`, `canonicalizeResourceUri`, `WWW-Authenticate` |
 | [Logging](docs/logging.md)                                         | `McpAuthLogger`, `fromEffectLogger`, `makeMcpAuthLoggerLayer`, event catalog     |

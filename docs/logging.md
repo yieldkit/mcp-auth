@@ -35,7 +35,7 @@ const pinoAdapter = (pino: {
 const auth = makeMcpAuthMiddleware({
   resource: 'https://mcp.example.com/mcp',
   authorizationServer: 'https://auth.example.com',
-  scopesSupported: ['notes:read'],
+  toolkits: [NotesToolkit],
   logger: pinoAdapter(myPinoInstance),
 });
 ```
@@ -68,7 +68,7 @@ const authLogger = fromEffectLogger(makeJsonLogger({ service: 'mcp-auth' }), {
 const auth = makeMcpAuthMiddleware({
   resource: 'https://mcp.example.com/mcp',
   authorizationServer: 'https://auth.example.com',
-  scopesSupported: ['notes:read'],
+  toolkits: [NotesToolkit],
   logger: authLogger,
 });
 ```
@@ -79,12 +79,19 @@ Pass `noopMcpAuthLogger` to silence authentication logs completely.
 
 Raw Bearer tokens, `Authorization` headers, and URL query strings are never included in any event.
 
-| Event                             | Level   | Fields                                                                                            |
-| --------------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
-| `mcp.auth.authenticated`          | `debug` | `resource`, `method`, `path`, `subject`, `clientId`, `scopes`, `targets`, optional `jti`          |
-| `mcp.auth.missing_token`          | `debug` | `resource`, `method`, `path`                                                                      |
-| `mcp.auth.malformed_header`       | `warn`  | `resource`, `method`, `path`                                                                      |
-| `mcp.auth.token_invalid`          | `warn`  | `resource`, `method`, `path`, `code`, `reason`                                                    |
-| `mcp.auth.introspection_inactive` | `warn`  | `resource`, `subject`, `clientId`, optional `jti`                                                 |
-| `mcp.auth.insufficient_scope`     | `warn`  | `resource`, `method`, `path`, `subject`, `clientId`, `targets`, `missingScopes`, `requiredScopes` |
-| `mcp.auth.header_target_mismatch` | `warn`  | `resource`, `method`, `path`, `subject`, `clientId`, `reason`                                     |
+| Event                                       | Level   | Fields                                                                                            |
+| ------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `mcp.auth.authenticated`                    | `debug` | `resource`, `method`, `path`, `subject`, `clientId`, `scopes`, `targets`, optional `jti`          |
+| `mcp.auth.missing_token`                    | `debug` | `resource`, `method`, `path`                                                                      |
+| `mcp.auth.malformed_header`                 | `warn`  | `resource`, `method`, `path`                                                                      |
+| `mcp.auth.token_invalid`                    | `warn`  | `resource`, `method`, `path`, `code`, `reason`                                                    |
+| `mcp.auth.introspection_inactive`           | `warn`  | `resource`, `subject`, `clientId`, optional `jti`                                                 |
+| `mcp.auth.insufficient_scope`               | `warn`  | `resource`, `method`, `path`, `subject`, `clientId`, `targets`, `missingScopes`, `requiredScopes` |
+| `mcp.auth.header_target_mismatch`           | `warn`  | `resource`, `method`, `path`, `reason`                                                            |
+| `mcp.auth.anonymous`                        | `debug` | `resource`, `method`, `path`, `targets`                                                           |
+| `mcp.auth.unknown_tool`                     | `warn`  | `resource`, `method`, `path`, `subject`, `clientId`, `targets`, `tool`                            |
+| `mcp.auth.insufficient_user_authentication` | `warn`  | `resource`, `method`, `path`, `subject`, `clientId`, `targets`, `acrValues`, `maxAge`             |
+| `mcp.auth.unconfigured_tool`                | `warn`  | `resource`, `tool`                                                                                |
+| `mcp.auth.anonymous_protected_tool`         | `warn`  | `resource`, `tool`                                                                                |
+| `mcp.auth.dpop_rejected`                    | `warn`  | `resource`, `method`, `path`, `scheme`, `code`, `reason`                                          |
+| `mcp.auth.dpop_nonce_unavailable`           | `warn`  | `resource`                                                                                        |

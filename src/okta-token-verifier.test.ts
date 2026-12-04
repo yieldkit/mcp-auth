@@ -1,4 +1,5 @@
-import { Cause, Effect, Exit, Layer, Predicate } from 'effect';
+import { Cause, Effect, Exit, Layer, Option, Predicate } from 'effect';
+import { Tool, Toolkit } from 'effect/ai';
 import { HttpRouter, HttpServer, HttpServerResponse } from 'effect/http';
 import { SignJWT } from 'jose';
 import { beforeAll, describe, expect, it, vi } from 'vite-plus/test';
@@ -14,7 +15,8 @@ import {
   TEST_RESOURCE,
   TEST_SUBJECT,
 } from './mcp-auth.fixture.ts';
-import { McpPrincipal } from './mcp-principal.ts';
+import * as McpAuth from './mcp-auth.ts';
+import { McpOptionalPrincipal } from './mcp-principal.ts';
 import { makeOktaTokenVerifier } from './okta-token-verifier.ts';
 
 const OKTA_ISSUER = 'https://dev-123456.okta.test/oauth2/aus1234567890abcdef';
@@ -253,11 +255,13 @@ describe('makeOktaTokenVerifier', () => {
     const authMiddleware = makeMcpAuthMiddleware({
       resource: TEST_RESOURCE,
       authorizationServer: OKTA_ISSUER,
-      scopesSupported: ['notes:read', 'notes:write'],
       requiredScopes: ['notes:read'],
-      toolScopes: {
-        create_note: ['notes:write'],
-      },
+      toolkits: [
+        Toolkit.make(
+          Tool.make('whoami'),
+          Tool.make('create_note').annotate(McpAuth.Scopes, ['notes:write']),
+        ),
+      ],
       verifier: makeOktaTokenVerifier({
         issuer: `${OKTA_ISSUER}/`,
         audience: TEST_RESOURCE,
@@ -267,7 +271,7 @@ describe('makeOktaTokenVerifier', () => {
       'POST',
       '/mcp',
       Effect.gen(function* () {
-        const principal = yield* McpPrincipal;
+        const principal = Option.getOrThrow(yield* McpOptionalPrincipal);
         return HttpServerResponse.jsonUnsafe({
           subject: principal.subject,
           clientId: principal.clientId,
