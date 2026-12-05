@@ -14,7 +14,7 @@ Validates RFC 9068 `at+jwt` access tokens with strict single-resource `aud` bind
 pnpm add @yieldkit/mcp-auth effect
 ```
 
-`effect` 4.1.7 or a later 4.1 patch is a peer dependency. The middleware builds on Effect's unstable `HttpRouter` and `McpServer` modules, so a new Effect minor version needs a release of this package. Runs on Node 22.19+, 24.11+ or 26+, and on Bun.
+`effect` 4.1.7 or a later 4.1 patch is a peer dependency. The middleware builds on Effect's unstable `HttpRouter` and `McpServer` modules, so a new Effect minor version needs a release of this package. Runs on Node 24.11+ or 26+, and on Bun.
 
 ## Quick start
 
