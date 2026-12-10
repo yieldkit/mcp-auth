@@ -1,7 +1,7 @@
 catalogMode: prefer
 
 catalog:
-  '@effect/tsgo': 0.74.1
+  '@effect/tsgo': 0.74.4
   '@types/node': 26.6.11
   '@yieldkit/logger': ^0.3.0
   '@yieldkit/oxlint-config': 0.6.1
