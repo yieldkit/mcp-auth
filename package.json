@@ -1,6 +1,6 @@
 {
   "name": "@yieldkit/mcp-auth",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "OAuth 2.1 authentication, RFC 9728 Protected Resource Metadata, and per-operation scope enforcement for Effect MCP servers.",
   "keywords": [
     "effect",
@@ -62,12 +62,12 @@
     "vite-plus": "catalog:"
   },
   "peerDependencies": {
-    "effect": "~4.1.7"
+    "effect": "~4.2.1"
   },
   "devEngines": {
     "packageManager": {
       "name": "pnpm",
-      "version": "12.25.1",
+      "version": "12.29.0",
       "onFail": "download"
     }
   },

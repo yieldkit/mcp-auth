@@ -97,13 +97,14 @@ describe('DPoP (RFC 9449)', () => {
     try {
       const bound = await boundToken();
       const unbound = await mintToken(material);
+      const proof = await mintDPoPProof(client, { accessToken: unbound });
       const responses = await Promise.all([
         web.handler(makeToolCallRequest({ toolName: 'whoami', token: bound })),
         web.handler(
           makeDPoPToolCallRequest({
             toolName: 'whoami',
             token: unbound,
-            proof: await mintDPoPProof(client, { accessToken: unbound }),
+            proof,
           }),
         ),
         web.handler(makeToolCallRequest({ toolName: 'sign_document', token: unbound })),
