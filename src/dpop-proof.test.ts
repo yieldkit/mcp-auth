@@ -139,14 +139,15 @@ describe('verifyDPoPProof', () => {
 
   it('checks exp with the Effect clock and accepts equivalent percent-encodings in htu', async () => {
     const own = { alg: 'ES256', jwk: client.publicJwk, key: client.privateKey };
+    const validProof = await signProof(own, { exp: IAT + 30 });
+    const expiredProof = await signProof(own, { exp: IAT + 5 });
+    const equivalentUriProof = await signProof(own, { htu: 'https://MCP.example.test:443/%6Dcp' });
+    const encodedSlashProof = await signProof(own, { htu: 'https://mcp.example.test/m%2Fcp' });
     const exits = await Promise.all([
-      verify(await signProof(own, { exp: IAT + 30 }), client.thumbprint, { nowSeconds: IAT + 10 }),
-      verify(await signProof(own, { exp: IAT + 5 }), client.thumbprint, { nowSeconds: IAT + 10 }),
-      verify(
-        await signProof(own, { htu: 'https://MCP.example.test:443/%6Dcp' }),
-        client.thumbprint,
-      ),
-      verify(await signProof(own, { htu: 'https://mcp.example.test/m%2Fcp' }), client.thumbprint, {
+      verify(validProof, client.thumbprint, { nowSeconds: IAT + 10 }),
+      verify(expiredProof, client.thumbprint, { nowSeconds: IAT + 10 }),
+      verify(equivalentUriProof, client.thumbprint),
+      verify(encodedSlashProof, client.thumbprint, {
         uri: 'https://mcp.example.test/m/cp',
       }),
     ]);
@@ -205,19 +206,21 @@ describe('DPoP request handling', () => {
     const web = createTestMcpHandler({ material, dpop: { nonce: broken } });
     try {
       const token = await mintToken(material, { cnfJkt: client.thumbprint });
+      const proofWithoutNonce = await mintDPoPProof(client, { accessToken: token });
+      const proofWithNonce = await mintDPoPProof(client, { accessToken: token, nonce: NONCE });
       const [withoutNonce, withNonce] = await Promise.all([
         web.handler(
           makeDPoPToolCallRequest({
             toolName: 'whoami',
             token,
-            proof: await mintDPoPProof(client, { accessToken: token }),
+            proof: proofWithoutNonce,
           }),
         ),
         web.handler(
           makeDPoPToolCallRequest({
             toolName: 'whoami',
             token,
-            proof: await mintDPoPProof(client, { accessToken: token, nonce: NONCE }),
+            proof: proofWithNonce,
           }),
         ),
       ]);
