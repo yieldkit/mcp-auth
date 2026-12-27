@@ -97,7 +97,8 @@ describe('makeJwtTokenVerifier', () => {
     const nowSeconds = Math.floor(Date.now() / MS_PER_SECOND);
     const validToken = await mintToken(material);
     const [headerPart, payloadPart, signaturePart] = validToken.split('.');
-    const tamperedToken = `${headerPart}.${payloadPart}.${signaturePart?.slice(0, -2)}AA`;
+    const firstChar = signaturePart?.startsWith('A') ? 'B' : 'A';
+    const tamperedToken = `${headerPart}.${payloadPart}.${firstChar}${signaturePart?.slice(1)}`;
     const missingExpToken = await new SignJWT({ client_id: TEST_CLIENT_ID, scope: 'notes:read' })
       .setProtectedHeader({ alg: 'RS256', typ: 'at+jwt', kid: TEST_KEY_ID })
       .setIssuer(TEST_ISSUER)
